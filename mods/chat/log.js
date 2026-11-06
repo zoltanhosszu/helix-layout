@@ -146,6 +146,27 @@ export function userText(text) {
 
 const tail2 = (p) => String(p).split("/").filter(Boolean).slice(-2).join("/");
 
+// A reply is split at its fenced blocks, so every block is a row of its own. A row is the
+// smallest thing the list reports a click for — handlers cannot be put on parts of a row — so
+// this is what lets one block be copied with a click.
+function splitCode(text) {
+  const out = [];
+  let prose = [], code = null, lang = "";
+  const flush = () => { if (prose.join("\n").trim()) out.push({ k: "assistant", text: prose.join("\n") }); prose = []; };
+  for (const line of String(text ?? "").split("\n")) {
+    const m = /^\s*```(.*)$/.exec(line);
+    if (m) {
+      if (code === null) { flush(); code = []; lang = m[1].trim(); }
+      else { out.push({ k: "code", lang, text: code.join("\n") }); code = null; }
+      continue;
+    }
+    (code ?? prose).push(line);
+  }
+  if (code?.length) out.push({ k: "code", lang, text: code.join("\n") });   // a fence left open
+  flush();
+  return out;
+}
+
 /** The one line a collapsed tool call shows. */
 export function toolTitle(name, input) {
   const i = input ?? {};
@@ -289,7 +310,7 @@ export class Log {
     if (e.type !== "assistant") return;
     for (const b of e.message?.content ?? []) {
       if (b.type === "text" && String(b.text ?? "").trim()) {
-        this.push({ id: `${e.uuid}-t`, k: "assistant", text: b.text });
+        splitCode(b.text).forEach((part, i) => this.push({ id: `${e.uuid}-t${i}`, ...part }));
       } else if (b.type === "thinking" && String(b.thinking ?? "").trim()) {
         this.push({ id: `${e.uuid}-k`, k: "think", text: b.thinking });
       } else if (b.type === "tool_use") {

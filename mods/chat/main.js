@@ -9,7 +9,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand } from "herdr";
+import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand, notify, window as win } from "herdr";
 import { Log, findPrs, machineOf } from "./log.js";
 import { column, rowHeight, rowView, scale, body, SCREEN } from "./ui.js";
 
@@ -589,6 +589,24 @@ export default class Chat extends View {
     this.files = files;
   }
 
+  /** A click on a code block copies it; on anything else it opens or folds that row. */
+  hit(key, cx, rows) {
+    const row = rows.find((r) => r.id === key);
+    if (row?.k !== "code") { this.toggle(key, cx); return; }
+    cx.spawn(async () => {
+      const platform = win()?.platform ?? "macos";
+      const tool = platform === "macos" ? "pbcopy" : platform === "windows" ? "clip" : "xclip -selection clipboard";
+      try {
+        const r = await exec("sh", ["-c", `printf %s '${String(row.text).replace(/'/g, "'\\''")}' | ${tool}`]);
+        notify(r.code === 0
+          ? { title: "Copied", body: String(row.text).split("\n")[0].slice(0, 60), timeout: 1500 }
+          : { title: "Could not copy", body: (r.stderr ?? "").trim().slice(0, 80), level: "error" });
+      } catch (e) {
+        notify({ title: "Could not copy", body: String(e?.message ?? e).slice(0, 80), level: "error" });
+      }
+    });
+  }
+
   toggle(key, cx) {
     if (this.open.has(key)) this.open.delete(key); else this.open.add(key);
     cx.notify();
@@ -657,7 +675,7 @@ export default class Chat extends View {
         const out = [];
         for (let i = range.start; i < range.end; i++) out.push(rowView(rows[i], t, w, this.open.has(rows[i].id)));
         return out;
-      }).track_scroll(this.scroll).on_item_click((key, cx) => this.toggle(key, cx)))
+      }).track_scroll(this.scroll).on_item_click((key, cx) => this.hit(key, cx, rows)))
       .child(Scrollbar.vertical(id).absolute().inset_0());
   }
 

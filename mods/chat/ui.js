@@ -95,8 +95,10 @@ function wrapped(text, width, fs) {
   return lines;
 }
 
-/** How tall `text` draws as markdown in a column `width` px wide. */
-export function markdownHeight(text, width) {
+/** How tall `text` draws as markdown in a column `width` px wide. `spans`, when given, collects
+ *  each fenced block as `{ top, bottom, code }` in pixels from the text's top — which is what
+ *  places a copy mark on it and what says which block a click landed in. */
+export function markdownHeight(text, width, spans = null) {
   const lines = String(text ?? "").split("\n");
   let h = 0;                    // blocks drawn at a known height: code, tables, gaps
   let para = null;              // the open paragraph, which markdown wraps as one
@@ -112,8 +114,20 @@ export function markdownHeight(text, width) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].replace(/\t/g, "    ");
-    if (/^\s*```/.test(line)) { close(); h += code ? 16 : 18; code = !code; blank = true; continue; }
-    if (code) { h += CODE_LH * Math.max(1, Math.ceil(textWidth(line, CODE_FS) / Math.max(1, width - 28))); continue; }
+    if (/^\s*```/.test(line)) {
+      close();
+      if (!code && spans) spans.push({ top: h + 6, bottom: 0, code: [] });
+      h += code ? 16 : 18;
+      if (code && spans && spans.length) spans[spans.length - 1].bottom = h;
+      code = !code;
+      blank = true;
+      continue;
+    }
+    if (code) {
+      if (spans && spans.length) spans[spans.length - 1].code.push(lines[i]);
+      h += CODE_LH * Math.max(1, Math.ceil(textWidth(line, CODE_FS) / Math.max(1, width - 28)));
+      continue;
+    }
     if (!line.trim()) { close(); if (!blank) h += 10; blank = true; continue; }
 
     // A table: a frame, then every row as tall as its tallest cell at an even column width.
@@ -153,8 +167,12 @@ export function markdownHeight(text, width) {
     para = { text: line.replace(/^>\s?/, ""), width: quote ? width - 24 : width, fs: BODY, lh: LH };
   }
   close();
+  if (spans && code && spans.length) spans[spans.length - 1].bottom = h;   // a fence left open
   return Math.ceil(h) + 6;
 }
+
+/** A code row, as markdown again, so the app draws it the way it draws every other fenced block. */
+const fence = (row) => "```" + (row.lang ?? "") + "\n" + (row.text ?? "") + "\n```";
 
 const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
@@ -168,6 +186,7 @@ export function rowHeight(row, width, open = false) {
     // Mine sit in their own air: GAP above and GAP extra below doubles the space on both sides.
     case "user": return markdownHeight(row.text, Math.floor(width * USER_W) - PAD_X) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0);
     case "assistant": return markdownHeight(row.text, width) + GAP + 4;
+    case "code": return markdownHeight(fence(row), width) + GAP;
     case "tools": return CHIP + GAP + (open ? row.calls.length * CHIP * 0.8 + 8 : 0);
     case "think": return CHIP + GAP + (open ? markdownHeight(row.text, width - PAD_X) + 12 : 0);
     case "busy": return CHIP + GAP;
@@ -237,6 +256,9 @@ export function rowView(row, t, width, open) {
     case "user": return lane(width, userBubble(t, row, width), true, GAP);
     case "assistant": return lane(width, v_flex().w_full().text_color(t.foreground)
       .child(TextView.markdown(`md-${row.id}`, row.text || "").text_size(BODY)));
+    // A row of its own, which is what makes a click on it copy it (main.js).
+    case "code": return lane(width, v_flex().w_full().text_color(t.foreground)
+      .child(TextView.markdown(`md-${row.id}`, fence(row)).text_size(BODY)));
     case "tools": return lane(width, tools(t, row, width, open));
     case "think": return lane(width, think(t, row, open));
     case "tail": return div().h(TAIL);
