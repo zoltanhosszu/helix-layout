@@ -10,7 +10,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand, notify, window as win } from "herdr";
-import { Log, findPrs, machineOf } from "./log.js";
+import { Log, findPrs, findServer, machineOf } from "./log.js";
 import { column, rowHeight, rowView, scale, body, SCREEN } from "./ui.js";
 
 const STACK = "main", CHAT = "main-chat", TERM = "main-term";
@@ -279,6 +279,8 @@ export default class Chat extends View {
       const changed = await log.pull();
       this.settle(log);
       await this.publishPrs(a, log);
+      const server = findServer(log.rows);
+      if (server !== this.server) { this.server = server; cx.notify(); }
       if (changed) {
         if (this.follow) this.toNewest(log);
         cx.notify();
@@ -542,6 +544,15 @@ export default class Chat extends View {
     }
   }
 
+  /** Opens a link in the browser here, whichever machine the agent is on. */
+  openUrl(url) {
+    const platform = win()?.platform ?? "macos";
+    const argv = platform === "macos" ? ["open", [url]]
+      : platform === "windows" ? ["cmd", ["/c", "start", "", url]]
+        : ["xdg-open", [url]];
+    exec(argv[0], argv[1]).catch(() => {});
+  }
+
   /** The agent's own repository, for resolving a bare #number. One per agent: a number read in
    *  one conversation must never be resolved against the repository of another. */
   async repoOf(a) {
@@ -645,6 +656,14 @@ export default class Chat extends View {
       .when(a?.status === "blocked", (el) => el.child(div().flex_none().px(7).h(18).flex().items_center().rounded(5)
         .bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(a?.status === "done", (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
+      // A dev server this conversation started, one click away.
+      .when(Boolean(this.server), (el) => el.child(div().id("chat-server").flex_none().px(9).h(20)
+        .flex().items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
+        .text_size(11).font_medium().text_color(t.muted).cursor_pointer()
+        .hover((st) => st.text_color(t.foreground).border_color(t.accent))
+        .tooltip(this.server)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openUrl(this.server); })
+        .child("Open server")))
       .when(!this.asPane(), (el) => el.child(this.segmented(t)));
   }
 

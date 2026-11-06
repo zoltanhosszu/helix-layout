@@ -14,7 +14,7 @@
           "id": "brand",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome"
+            "mod": "chrome-plain"
           },
           "size": {
             "px": 46
@@ -53,13 +53,13 @@
           "id": "sidebar-footer",
           "type": "block",
           "content": {
-            "mod": "workspace-chrome",
+            "mod": "chrome-plain",
             "props": {
               "footer": true
             }
           },
           "size": {
-            "px": 69
+            "px": 41
           }
         }
       ],
@@ -193,10 +193,10 @@
           "id": "status",
           "type": "block",
           "content": {
-            "mod": "workspace-status"
+            "mod": "status-plain"
           },
           "size": {
-            "px": 28
+            "px": 41
           }
         }
       ],

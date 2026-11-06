@@ -138,6 +138,10 @@ const INJECTED = ["system-reminder", "command-name", "command-message", "command
 
 export function userText(text) {
   let s = String(text ?? "");
+  // What herdr-core types into a terminal it marks with where it came from:
+  // `<hc from="zoltan/ppid:40340">the message</hc>`. The message is what was said, and what the
+  // chat compares its own just-sent copy against — unwrapped, or every send shows twice.
+  s = s.replace(/<hc\b[^>]*>([\s\S]*?)<\/hc>/g, "$1");
   for (const tag of INJECTED) s = s.replace(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`, "g"), "\n");
   // Pasted text is stored wrapped; it is the person's, so keep it without its wrapper.
   s = s.replace(/<pasted_content[^>]*>([\s\S]*?)<\/pasted_content[^>]*>/g, "$1");
@@ -205,6 +209,22 @@ export function findPrs(rows, repo) {
     if (repo) for (const m of text.matchAll(PR_NUM)) add(repo.owner, repo.name, m[1]);
   }
   return [...out.values()];
+}
+
+// A dev server the conversation handed back: Tailscale serves it, so its host carries .ts.net and
+// its port is the one bin/dev picked. The newest mention wins, and within that message a link with
+// a path (a login link) beats the bare origin — it is the one worth opening.
+const SERVER = /https:\/\/[A-Za-z0-9._-]+\.ts\.net:\d{2,5}(?:\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]*)?/g;
+
+export function findServer(rows) {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    const text = r.k === "tools" ? (r.calls ?? []).map((c) => c.title ?? "").join(" ") : (r.text ?? "");
+    const found = [...String(text).matchAll(SERVER)].map((m) => m[0].replace(/[.,)\]]+$/, ""));
+    if (!found.length) continue;
+    return found.find((u) => /\.ts\.net:\d+\/.+/.test(u)) ?? found[0];
+  }
+  return null;
 }
 
 /** The rows one agent's chat draws, kept in step with its log. */

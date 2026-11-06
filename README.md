@@ -8,6 +8,9 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
 - `mods/pane-chat` — the pane header (a clone of Herdr's `pane`) carrying the Chat | Terminal switch.
 - `mods/tabs-github` — the tab bar (a clone of Herdr's `tabs`) with the Pull requests button.
 - `mods/spaces-favicon` — the spaces list (a clone of Herdr's `spaces`) showing each web app's favicon.
+- `mods/chrome-plain` — the sidebar's top and footer (a clone of Herdr's `workspace-chrome`), without
+  the brand badge and without Add machine.
+- `mods/status-plain` — the bottom bar (a clone of Herdr's `workspace-status`), without the agent count.
 - `keys.json` — the key bindings, including `cmd-k` for the agent's suggested reply.
 
 The `.d.ts` and `jsconfig.json` files Herdr writes into every mod folder are left out; it puts them
