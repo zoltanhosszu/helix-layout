@@ -1,0 +1,745 @@
+// A reading view for the agent in this tab: its conversation as a chat, in place of the terminal.
+//
+// The layout puts this mod and the terminals in one stack (STACK, with the children CHAT and
+// TERM below), so the segmented control in the header is a `layout.select` between the two. The
+// same control sits in every `pane-chat` pane header, which is what switches back.
+//
+// What it shows comes from Claude Code's session log (log.js), never from the terminal's screen:
+// the screen is wrapped to the pane and scrolled away, the log is the whole conversation.
+
+import { View, div, svg, image } from "gpui-kit";
+import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
+import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand } from "herdr";
+import { Log, findPrs, machineOf } from "./log.js";
+import { column, rowHeight, rowView, scale, body, SCREEN } from "./ui.js";
+
+const STACK = "main", CHAT = "main-chat", TERM = "main-term";
+const MODE = "chat.mode";           // "chat" | "term": the half the person last asked for
+const DRAFTS = "chat.drafts";       // what is typed and not sent, per agent, kept across restarts
+const PRS = "github.prs";           // what the GitHub panel draws: this conversation's pull requests
+const SETTLE_MS = 1200;             // typing settles this long before a draft is written away
+const HINT_MS = 2500;               // how often the agent's own prompt line is read
+// Claude Code's prompt marker. What it has typed or suggested follows a non-breaking space; a
+// message already sent is echoed in the scrollback after an ordinary one, which is how the live
+// line is told from the history.
+const PROMPT = "\u276f\u00a0";
+const RULE = /^[\u2500\u2501\u2550_-]{8,}$/;
+// A question the agent is waiting on: "❯ 1. Yes" / "  2. No", under the line that asks it. Only
+// read as a question when the agent is actually waiting — a numbered list in an answer looks the
+// same — which is what the status and the dialog's own footer say.
+const OPTION = /^\s*[\u276f>]?\s*(\d+)[.)]\s+(.+?)\s*$/;
+const WAITING = /esc to cancel|to amend|enter to confirm|esc to interrupt the/i;
+const unbox = (l) => String(l).replace(/^[\s\u2502|]+/, "").replace(/[\s\u2502|]+$/, "");
+
+/** The question at the end of a screen, or null. */
+export function readAsk(lines, blocked) {
+  const tail = lines.slice(-14);
+  if (!blocked && !WAITING.test(tail.join("\n"))) return null;
+  let end = -1;
+  for (let i = tail.length - 1; i >= 0; i--) if (OPTION.test(unbox(tail[i]))) { end = i; break; }
+  if (end < 0) return null;
+  let start = end;
+  while (start > 0 && OPTION.test(unbox(tail[start - 1]))) start--;
+  const options = [];
+  for (let i = start; i <= end; i++) {
+    const m = OPTION.exec(unbox(tail[i]));
+    if (m) options.push({ n: Number(m[1]), label: m[2].trim(), on: /[\u276f>]/.test(tail[i]) });
+  }
+  if (options.length < 2) return null;
+  let question = "";
+  for (let i = start - 1; i >= 0 && i > start - 5; i--) {
+    const t = unbox(tail[i]).replace(/^[\s\u2500\u256d\u2570\u2574-]+|[\s\u2500\u256e\u256f-]+$/g, "").trim();
+    if (t) { question = t; break; }
+  }
+  return { question, options };
+}
+
+// What the prompt shows when it holds nothing of its own.
+const NOT_A_HINT = [/^press up to edit/i, /^try "/i, /^ask /i, /^\/ for commands/i];
+const RESTORES = 3;                 // how often to put the chat back before leaving the stack alone
+const POLL_MS = 1500;    // while the chat is the shown half
+const IDLE_MS = 15000;   // while the terminal is
+const MODE_MS = 500;     // how often the shown half is checked (no redraw unless it acts)
+const FOREGROUND_MS = 10000;  // how long "this terminal is running claude" is taken on trust
+
+// Shown with a spinner while the agent works, in place of the reply it is writing.
+const BUSY_WORDS = ["Noodling", "Percolating", "Pondering", "Tinkering", "Puzzling", "Brewing", "Mulling", "Whirring"];
+const CODE_INK = { light: "#c2410c", dark: "#fb923c" };   // `code` in the reply box
+
+/** `now` is `was` with one line break put in — the box's own doing when Enter was pressed. */
+function insertedNewline(now, was) {
+  if (typeof was !== "string" || now.length !== was.length + 1) return false;
+  for (let i = 0; i < now.length; i++) {
+    if (now[i] === "\n" && now.slice(0, i) + now.slice(i + 1) === was) return true;
+  }
+  return false;
+}
+// The block this mod sits in carries the pane frame (background, border, radius, focus) in
+// layouts/<name>.json, so the app draws both halves the same way and the switch in this header
+// lands where the pane header's does. Only the corner is repeated here, to clip the content.
+const PANE = { radius: 10 };
+
+const folder = (cwd) => {
+  if (!cwd) return "";
+  const h = home();
+  return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
+};
+
+export default class Chat extends View {
+  init(_props, cx) {
+    this.logs = new Map();     // terminal address → Log
+    this.fg = new Map();       // terminal address → { at, claude }: what it is running, asked of hc
+    this.repos = new Map();    // terminal|folder → its GitHub repository, or null
+    this.open = new Set();     // rows unfolded by a click
+    this.width = 900;
+    this.follow = true;        // stay at the newest message
+    this.busy = false;
+    this.lastPoll = 0;
+    this.sending = false;
+    this.note = null;
+    this.scroll = VirtualListScrollHandle.new();
+    this.restores = 0;
+    this.last = this.prev = "";
+    // Kept in shared state rather than in memory: a reload of this mod (or of the app) must not
+    // lose what someone was in the middle of writing.
+    this.drafts = new Map(Object.entries(shared(DRAFTS) ?? {}));
+    this.files = [];           // images pasted into this message, waiting to go with it
+
+    this.input = TextareaState.new({ placeholder: "", rows: 1 });
+    this.input.set_auto_grow(1, 8);
+    this.input.on("change", (_e, cx) => {
+      this.prev = this.last;
+      this.last = this.input.value();
+      this.typedAt = Date.now();
+      if (this.note) this.note = null;   // typing again puts the last failure behind us
+      this.markCode();
+      cx.notify();
+    });
+    // Enter sends. Shift+Enter is the box's own new line: it reports the submit but handles the
+    // key. Alt+Enter cannot be told apart here — the submit reports shift and nothing else, and
+    // neither the modifier change nor the chord reached this mod — so a key bound to
+    // "chat:newline" is the way to put a line break in with something other than Shift.
+    this.input.on("submit", (e, cx) => {
+      if (e?.shift) return;
+      cx.spawn((cx) => this.send(cx));
+    });
+    // A paste the box could not take as text is an image (or a file): it goes to the message.
+    this.input.on("paste_other", (_e, cx) => cx.spawn((cx) => this.pasteImage(cx)));
+
+    // A key can drive the same switch, but a command only reaches a shown copy: "chat:toggle" while
+    // the chat is up, "pane-chat:chat" (in the pane header) while the terminal is.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "accept") { this.accept(); }
+        else if (c === "clear") { this.restore("", []); this.drafts.delete(this.showing); this.saveDrafts(); }
+        else if (c === "newline") { this.newline(); }
+        else if (c === "toggle") this.pick(this.stackChild() === CHAT ? TERM : CHAT);
+        else if (c === "chat") this.pick(CHAT);
+        else if (c === "terminal") this.pick(TERM);
+        cx.notify();
+      }
+    });
+    cx.timer.every(MODE_MS, (cx) => this.watchMode(cx));
+    cx.timer.every(POLL_MS, (cx) => cx.spawn(async (cx) => {
+      try { await this.poll(cx); } catch (e) { this.bootErr = `poll: ${e?.message ?? e}`; cx.notify(); }
+    }));
+    cx.spawn(async (cx) => {
+      try { await this.poll(cx); } catch (e) { this.bootErr = `poll: ${e?.message ?? e}`; cx.notify(); }
+    });
+  }
+
+  /** The tab this copy is about: its own, as a pane; the focused one, as the stack's half. */
+  tab() {
+    const mine = props()?.pane ? panes().find((p) => p.pane === props().pane) : null;
+    return mine?.tab ?? focused()?.tab ?? null;
+  }
+
+  /** Herdr marks a pane as an agent when its program reports a status (OSC 7501). A claude started
+   *  by hand in a shell reports none, so the pane looks like a plain terminal; `probe` asks
+   *  herdr-core what each one is really running, and that answer counts too. */
+  isAgent(p) {
+    return p.app === "claude-code" || Boolean(this.fg.get(p.terminal)?.claude);
+  }
+
+  /** The agent this tab is about: the focused pane when it is one, else the tab's first. */
+  agent() {
+    const tab = this.tab();
+    const here = panes().filter((p) => p.tab === tab && p.terminal && this.isAgent(p));
+    const f = focused();
+    return here.find((p) => p.pane === f?.pane) ?? here[0] ?? null;
+  }
+
+  /** Asks herdr-core what this tab's plain-looking terminals are running. One `hc get` per
+   *  terminal, at most every FOREGROUND_MS, and only for the tab on screen. */
+  async probe() {
+    const tab = this.tab();
+    const now = Date.now();
+    for (const p of panes()) {
+      if (p.tab !== tab || !p.terminal || p.app) continue;
+      const seen = this.fg.get(p.terminal);
+      if (seen && now - seen.at < FOREGROUND_MS) continue;
+      this.fg.set(p.terminal, { at: now, claude: seen?.claude ?? false });
+      let claude = false;
+      try {
+        const r = await hc(["get", p.terminal, "--json"]);
+        const fg = JSON.parse(r.stdout || "{}").foreground ?? {};
+        const argv0 = String((fg.argv ?? [])[0] ?? "").split("/").pop();
+        claude = /claude/.test(String(fg.name ?? "")) || /^claude/.test(argv0);
+      } catch { /* a terminal that went away, or core not answering: not an agent for now */ }
+      this.fg.set(p.terminal, { at: Date.now(), claude });
+    }
+  }
+
+  log(a) {
+    let l = this.logs.get(a.terminal);
+    if (!l || (a.cwd && l.cwd !== a.cwd)) { l = new Log(a.terminal, a.cwd); this.logs.set(a.terminal, l); }
+    return l;
+  }
+
+  /** Which half the stack is showing, or null when this layout has no such stack. */
+  stackChild() {
+    let stack = null;
+    const walk = (n) => {
+      if (!n || typeof n !== "object") return;
+      if (n.type === "stack" && (n.children ?? []).some((c) => c?.content?.mod === "chat")) stack = n;
+      for (const c of n.children ?? []) walk(c);
+    };
+    walk(layout());
+    return stack ? (stack.active ?? stack.children[0]?.id) : null;
+  }
+
+  /** Whether the side panel (Files, Changes, GitHub) is on screen. */
+  panelShown() {
+    let panel = null;
+    const walk = (n) => {
+      if (!n || typeof n !== "object") return;
+      if (n.id === "panel") panel = n;
+      for (const c of n.children ?? []) walk(c);
+    };
+    walk(layout());
+    return Boolean(panel && !panel.hidden);
+  }
+
+  /** This copy is a pane of its own (`pane.split {mod: "chat"}`) rather than the stack's half. */
+  asPane() { return Boolean(props()?.pane); }
+
+  /** Hidden, the mod polls rarely rather than not at all. A pane is shown when its tab is. */
+  shown() {
+    if (this.asPane()) return true;
+    const on = this.stackChild();
+    return on === null || on === CHAT;
+  }
+
+  // The app keeps a focused terminal on screen: while one holds the keyboard it reveals the block
+  // it is in, which takes the stack off the chat a moment after anything selects it. So showing the
+  // chat means taking the keyboard — the box does that — and a reveal that happens first is undone
+  // here, a few times in a row at most, so a layout that insists is left alone rather than fought
+  // over. A tab with no agent has no conversation to show, and keeps the terminal it was given.
+  watchMode(cx) {
+    // Checked here rather than only on the poll, so moving between agents takes effect at once.
+    this.showAgent(this.agent(), cx);
+    this.keepDraft();
+    this.keepEnd(cx);
+    if (this.asPane()) return;   // a pane copy is beside the terminal, not instead of it
+    const on = this.stackChild();
+    if (on === null) return;
+    if (on === CHAT) {
+      this.restores = 0;
+      if (!this.held) { this.held = true; this.input.focus(); }
+      // Showing or hiding a side panel moves the keyboard off the box, and nothing would put it
+      // back until the half was toggled.
+      const panel = this.panelShown();
+      if (this.panelWas !== undefined && this.panelWas !== panel) this.input.focus();
+      this.panelWas = panel;
+      return;
+    }
+    this.held = false;
+    if ((shared(MODE) ?? "chat") !== "chat" || !this.agent() || this.restores >= RESTORES) return;
+    this.restores++;
+    run("layout.select", { stack: STACK, child: CHAT });
+  }
+
+  async poll(cx) {
+    if (this.busy) return;
+    if (Date.now() - this.lastPoll < (this.shown() ? POLL_MS : IDLE_MS)) return;
+    this.busy = true;
+    this.lastPoll = Date.now();
+    try {
+      // The probe comes first: a terminal running a claude that reports no status is only known
+      // to be an agent once herdr-core has been asked, so this cannot wait on there being one.
+      const before = this.agent()?.terminal ?? null;
+      await this.probe();
+      const a = this.agent();
+      if ((a?.terminal ?? null) !== before) cx.notify();
+      if (!a) return;
+      this.showAgent(a, cx);
+      if (this.shown() && await this.readHint(a)) cx.notify();
+      const log = this.log(a);
+      const changed = await log.pull();
+      this.settle(log);
+      await this.publishPrs(a, log);
+      if (changed) {
+        if (this.follow) this.toNewest(log);
+        cx.notify();
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // The end of the conversation belongs at the bottom of the view: bringing the last row to the
+  // top instead left the rest of the pane empty above the reply box.
+  toNewest(log) {
+    if (log?.rows.length) this.scroll.scroll_to_bottom();
+  }
+
+  // Enter puts its new line in the box before the submit is reported, so what the person meant to
+  // send is the value without it. The change may be reported either side of the submit: whichever
+  // of the two last values is this one minus one line break is the text.
+  pending() {
+    const now = this.input.value();
+    for (const was of [this.last, this.prev]) {
+      if (typeof was !== "string" || now.length !== was.length + 1) continue;
+      for (let i = 0; i < now.length; i++) {
+        if (now[i] === "\n" && now.slice(0, i) + now.slice(i + 1) === was) return was;
+      }
+    }
+    return now.replace(/\n$/, "");
+  }
+
+  /** A line break from a key bound to "chat:newline". Called twice in the same breath it is one
+   *  press arriving twice, and the second is ignored. */
+  newline() {
+    const at = Date.now();
+    if (at - (this.lastNewline ?? 0) < 150) return;
+    this.lastNewline = at;
+    const now = this.input.value();
+    if (insertedNewline(now, this.last) || insertedNewline(now, this.prev)) return;
+    try { this.input.replace("\n"); } catch { /* an older box: leave the text as typed */ }
+    this.last = this.input.value();
+  }
+
+  /** `code` in the box is drawn as a chip. The characters stay in the text — what is sent is what
+   *  was typed — and the token only says how that range is drawn. */
+  markCode() {
+    let content;
+    try { content = this.input.content(); } catch { return; }
+    const text = String(content?.text ?? "");
+    const taken = (content?.tokens ?? []).map((t) => t.range).filter(Boolean);
+    for (const m of text.matchAll(/`[^`\n]+`/g)) {
+      const range = { start: m.index, end: m.index + m[0].length };
+      if (taken.some((r) => r.start < range.end && range.start < r.end)) continue;
+      try { this.input.replace_range_with_token(range, { id: `code-${range.start}`, text: m[0] }); } catch { /* not this build */ }
+      return;   // one at a time: every range after it moves once the box has taken this one
+    }
+  }
+
+  /** The clipboard's image, kept beside the message until it is sent (macOS: osascript). */
+  async pasteImage(cx) {
+    const name = `paste-${Date.now()}.png`;
+    const script = [
+      `set p to POSIX file ${JSON.stringify(`${appHome()}/data/chat/${name}`)}`,
+      "set d to (the clipboard as «class PNGf»)",
+      "set f to open for access p with write permission",
+      "set eof f to 0",
+      "write d to f",
+      "close access f",
+    ];
+    try {
+      const r = await exec("osascript", script.flatMap((x) => ["-e", x]));
+      if (r.code !== 0) return;
+    } catch { return; }   // no image on the clipboard, or no osascript here
+    this.files = [...this.files, { name, src: `data/chat/${name}`, path: `${appHome()}/data/chat/${name}` }];
+    cx.notify();
+  }
+
+  /** The agent's own prompt line: what Claude Code suggests there, or what was typed into the
+   *  terminal and left. Offered under the empty box, and taken by a click or "chat:accept".
+   *  Read from the screen because the session log never carries it — every log on this machine
+   *  records the suggestion field empty. */
+  async readHint(a) {
+    if (Date.now() - (this.hintAt ?? 0) < HINT_MS) return;
+    this.hintAt = Date.now();
+    let text = "";
+    let ask = null;
+    try {
+      const r = await hc(["read", a.terminal, "--json"]);
+      const lines = String(JSON.parse(r.stdout || "{}").text ?? "").split("\n");
+      ask = readAsk(lines, a.status === "blocked");
+      const at = lines.map((l, i) => (l.startsWith(PROMPT) ? i : -1)).filter((i) => i >= 0).pop();
+      if (at >= 0) {
+        const parts = [lines[at].slice(PROMPT.length)];
+        // A long line wraps inside the prompt box, which ends at its rule.
+        for (let i = at + 1; i < lines.length && !RULE.test(lines[i].trim()); i++) parts.push(lines[i]);
+        text = parts.join(" ").replace(/\s+/g, " ").trim();
+      }
+    } catch { /* the terminal went away, or core did not answer */ }
+    if (NOT_A_HINT.some((re) => re.test(text))) text = "";
+    const hint = text ? { addr: a.terminal, text } : null;
+    const was = `${this.hint?.text ?? ""}|${JSON.stringify(this.ask?.options ?? null)}`;
+    this.hint = hint;
+    this.ask = ask ? { addr: a.terminal, ...ask } : null;
+    return was !== `${this.hint?.text ?? ""}|${JSON.stringify(this.ask?.options ?? null)}`;
+  }
+
+  /** Answers the agent's question by pressing its number, as in the terminal. */
+  async answer(n, cx) {
+    const a = this.agent();
+    if (!a || this.sending) return;
+    this.sending = true;
+    this.note = null;
+    cx.notify();
+    try {
+      const r = await hc(["keys", a.terminal, String(n)]);
+      if (r.code !== 0) this.note = (r.stderr ?? "").trim() || `Could not answer (exit ${r.code}).`;
+      else { this.ask = null; this.hintAt = 0; }
+    } catch (e) {
+      this.note = String(e?.message ?? e);
+    } finally {
+      this.sending = false;
+      cx.notify();
+    }
+  }
+
+  /** Puts the agent's prompt line into the box, for editing or sending. */
+  accept() {
+    const text = this.hint?.text;
+    if (!text) return;
+    try { this.input.set_value(text); } catch { return; }
+    this.last = this.prev = text;
+    this.hint = null;
+    this.input.focus();
+  }
+
+  /** While the end is being followed, a row appearing has to bring the view with it. The message
+   *  just sent and the working line below it both arrive after the scroll asked for on sending,
+   *  which is what left them under the reply box. */
+  keepEnd(cx) {
+    if (!this.showing) return;
+    const log = this.logs.get(this.showing);
+    const end = `${log?.rows.length ?? 0}|${this.sent ? 1 : 0}|${log?.busy() ? 1 : 0}`;
+    if (end === this.lastEnd) return;
+    this.lastEnd = end;
+    // The working line goes by the clock, so its leaving has to be drawn by whoever notices it:
+    // a poll that reads no new bytes asks for no redraw, and the line would sit there until some
+    // unrelated change repainted the view.
+    cx?.notify?.();
+    if (this.follow && this.shown()) this.toNewest(log);
+  }
+
+  /** Writes the box away once the typing has settled. Shared state is written, which re-renders
+   *  every mod, so this waits rather than firing on each keystroke. */
+  keepDraft() {
+    const addr = this.showing;
+    if (!addr || Date.now() - (this.typedAt ?? 0) < SETTLE_MS) return;
+    const kept = this.drafts.get(addr) ?? { text: "", files: [] };
+    const text = this.last ?? "";
+    if (kept.text === text && (kept.files ?? []).length === this.files.length) return;
+    this.drafts.set(addr, { text, files: this.files });
+    this.saveDrafts();
+  }
+
+  saveDrafts() {
+    const out = {};
+    for (const [addr, d] of this.drafts) {
+      if ((d?.text ?? "").trim() || (d?.files ?? []).length) out[addr] = { text: d.text ?? "", files: d.files ?? [] };
+    }
+    setShared(DRAFTS, out);
+  }
+
+  /** A different agent is on screen: its draft goes into the box, and its conversation opens at
+   *  the end. Each one keeps its own scroll, so without this a conversation returns where it was
+   *  left rather than at its newest message. */
+  showAgent(a, cx) {
+    if (!a || this.showing === a.terminal) return;
+    this.swapDraft(a.terminal);
+    this.showing = a.terminal;
+    this.follow = true;
+    this.sent = null;
+    const addr = a.terminal;
+    this.lastEnd = null;
+    const log = this.logs.get(addr);
+    const repo = this.repos.get(`${addr}|${a.cwd}`) ?? null;
+    this.prsKey = null;
+    setShared(PRS, { addr, cwd: a.cwd, machine: machineOf(addr),
+      items: log ? findPrs(log.rows, repo) : [] });
+    this.toNewest(log);
+    // And again as the frames come: the handle only reaches a list that is on screen, and that
+    // list is drawn after this, with rows that may still be on their way.
+    for (const ms of [40, 160, 400, 900]) {
+      cx?.timer?.after(ms, () => { if (this.showing === addr && this.follow) this.toNewest(this.logs.get(addr)); });
+    }
+    cx?.notify?.();
+  }
+
+  /** What was typed for one agent belongs to that agent: it is put away when another is shown,
+   *  and comes back when that one returns. */
+  swapDraft(next) {
+    if (this.showing === next) return;
+    if (this.showing) {
+      this.drafts.set(this.showing, { text: this.input.value(), files: this.files });
+      this.saveDrafts();
+    }
+    const kept = this.drafts.get(next);
+    // The first look at an agent is not a switch away from another: whatever is in the box was
+    // typed for this one (the mod may have just reloaded under it), so it stays.
+    if (!kept && !this.showing) return;
+    const draft = kept ?? { text: "", files: [] };
+    try { this.input.set_value(draft.text); } catch { /* keep what is in the box */ }
+    this.last = this.prev = draft.text;
+    this.files = draft.files;
+  }
+
+  async send(cx) {
+    const a = this.agent();
+    const files = this.files;
+    const typed = this.pending();
+    let text = typed;
+    if (!a || this.sending || !(text.trim() || files.length)) return;
+    this.sending = true;
+    this.note = null;
+    // Empty the box now rather than when the send comes back: Enter puts its line break in before
+    // the submit is reported, and waiting showed that break in the box for as long as the send took.
+    // The message goes into the feed at the same time, so the conversation does not sit still either.
+    this.input.set_value("");
+    this.last = this.prev = "";
+    this.files = [];
+    this.sent = { id: `sent-${Date.now()}`, k: "user", text: typed, images: files.length,
+                  at: Date.now(), addr: a.terminal };
+    this.follow = true;
+    cx.notify();
+    this.scroll.scroll_to_bottom();
+    try {
+      // An image goes to the agent's machine first; the message then names it, which is how
+      // Claude Code is given a picture.
+      for (const f of files) {
+        const put = await hc(["put", a.terminal, f.path, "--json"]);
+        let landed = null;
+        try { landed = JSON.parse(put.stdout || "{}").path; } catch { /* not JSON */ }
+        if (put.code !== 0 || !landed) {
+          this.note = (put.stderr ?? "").trim() || "The image could not be sent.";
+          this.restore(typed, files);
+          return;
+        }
+        text = text ? `${text} ${landed}` : landed;
+      }
+      const waiting = a.status === "blocked" || Boolean(this.ask);
+      const r = await hc(waiting ? ["send", "--force", a.terminal, text] : ["send", a.terminal, text]);
+      if (r.code === 0) {
+        this.drafts.delete(a.terminal);
+        this.saveDrafts();
+      } else {
+        this.note = (r.stderr ?? "").trim() || `Could not send it (exit ${r.code}).`;
+        this.restore(typed, files);
+      }
+    } catch (e) {
+      this.note = String(e?.message ?? e);
+      this.restore(typed, files);
+    } finally {
+      this.sending = false;
+      cx.notify();
+    }
+  }
+
+  /** The agent's own repository, for resolving a bare #number. One per agent: a number read in
+   *  one conversation must never be resolved against the repository of another. */
+  async repoOf(a) {
+    const key = `${a.terminal}|${a.cwd}`;
+    if (this.repos.has(key)) return this.repos.get(key);
+    this.repos.set(key, null);
+    let repo = null;
+    try {
+      const r = await exec("git", ["remote", "get-url", "origin"], { cwd: a.cwd, on: machineOf(a.terminal) });
+      const m = /github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\s*$/.exec(r.stdout ?? "");
+      if (m) repo = { owner: m[1], name: m[2] };
+    } catch { /* not a checkout, or no origin */ }
+    this.repos.set(key, repo);
+    return repo;
+  }
+
+  /** The GitHub panel has no log of its own, so this conversation's pull requests are published
+   *  for it. Written only when the list actually changes: shared state redraws every mod. */
+  async publishPrs(a, log) {
+    const items = findPrs(log.rows, await this.repoOf(a));
+    const key = `${a.terminal}|${items.map((i) => i.key).join(",")}`;
+    if (key === this.prsKey) return;
+    this.prsKey = key;
+    setShared(PRS, { addr: a.terminal, cwd: a.cwd, machine: machineOf(a.terminal), items });
+  }
+
+  /** The message shown the moment it was sent stands in for the log's own row. It goes as soon
+   *  as that row arrives — or after a minute, if the agent never wrote it down. */
+  settle(log) {
+    const sent = this.sent;
+    if (!sent) return;
+    // The newest message of the person's own in the log. Once that is this one, the stand-in has
+    // done its job — however many tool calls and replies the agent wrote in between, which is what
+    // a window of the last few rows missed, leaving the message on screen twice. Looking only at
+    // the newest also avoids matching the same words sent earlier in the conversation.
+    const mine = [...log.rows].reverse().find((r) => r.k === "user");
+    if ((mine && mine.text.trim() === sent.text.trim()) || Date.now() - sent.at > 20000) this.sent = null;
+  }
+
+  /** A send that did not go: the message belongs back in the box, not lost. */
+  restore(text, files) {
+    this.sent = null;
+    try { this.input.set_value(text); } catch { /* keep what is there */ }
+    this.last = this.prev = text;
+    this.files = files;
+  }
+
+  toggle(key, cx) {
+    if (this.open.has(key)) this.open.delete(key); else this.open.add(key);
+    cx.notify();
+  }
+
+  /** Show one half, and give it the keyboard: the app keeps whatever has it on screen. */
+  pick(child) {
+    if (this.stackChild() === child) return;
+    setShared(MODE, child === CHAT ? "chat" : "term");
+    this.restores = 0;
+    this.held = false;
+    run("layout.select", { stack: STACK, child });
+    const a = this.agent();
+    if (child === TERM && a) run("pane.focus", { pane: a.pane });
+  }
+
+  segmented(t) {
+    const seg = (id, label, on, child) => div().id(id).px(9).h(20).flex().items_center().rounded(5)
+      .text_size(11).font_medium()
+      .bg(on ? t.background : "#00000000").text_color(on ? t.foreground : t.dim)
+      .when(!on, (el) => el.hover((s) => s.text_color(t.foreground)))
+      .on_click(() => this.pick(child))
+      .child(label);
+    return h_flex().flex_none().p(2).gap(2).rounded(7).bg(t.raised)
+      .child(seg("seg-chat", "Chat", true, CHAT))
+      .child(seg("seg-term", "Terminal", false, TERM));
+  }
+
+  head(t, a) {
+    const name = (a && ((a.program?.agent && a.program.name) || a.title)) || "Chat";
+    return h_flex().id("chat-head").w_full().h(30).pl(10).pr(2.5).gap(8).items_center().flex_none()
+      .bg(t.background).border_b(1).border_color(t.border).text_size(12)
+      .child(div().flex_none().max_w(260).truncate().font_medium().text_color(t.foreground).child(name))
+      .child(div().flex_1().truncate().text_color(t.dim).child(folder(a?.cwd)))
+      .when(a?.status === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+      .when(a?.status === "blocked", (el) => el.child(div().flex_none().px(7).h(18).flex().items_center().rounded(5)
+        .bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
+      .when(a?.status === "done", (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
+      .when(!this.asPane(), (el) => el.child(this.segmented(t)));
+  }
+
+  middle(t, text, hint) {
+    return v_flex().flex_1().min_h(0).items_center().justify_center().gap(6).px(24)
+      .child(div().text_size(13).text_color(t.muted).child(text))
+      .when(Boolean(hint), (el) => el.child(div().max_w(520).text_size(11.5).text_color(t.dim).child(hint)));
+  }
+
+  feed(t, log, a) {
+    const mine = this.sent && this.sent.addr === a?.terminal ? [this.sent] : [];
+    const rows = a?.status === "working" || (a?.status == null && log.busy())
+      ? [...log.rows, ...mine, { k: "busy", id: "busy", word: BUSY_WORDS[log.rows.length % BUSY_WORDS.length] }]
+      : [...log.rows, ...mine];
+    // Empty space at the end of the scroll, so the newest message rests above the reply box
+    // instead of under it, and still slides behind it when the conversation is scrolled.
+    rows.push({ k: "tail", id: "tail" });
+    const w = column(this.width);
+    const id = `chat-feed-${log.address.replace(/[^A-Za-z0-9]/g, "-")}`;
+    const sizes = rows.map((r) => rowHeight(r, w, this.open.has(r.id)));
+    return v_flex().relative().flex_1().min_h(0)
+      .on_scroll_wheel((e, cx) => {
+        // Reading something older stops the chat from jumping to the end under the pointer.
+        if (e?.delta?.y > 0 && this.follow) { this.follow = false; cx.notify(); }
+      })
+      .child(v_virtual_list(id, rows.length, sizes, (i) => rows[i].id, (range) => {
+        if (range.end >= rows.length) this.follow = true;
+        const out = [];
+        for (let i = range.start; i < range.end; i++) out.push(rowView(rows[i], t, w, this.open.has(rows[i].id)));
+        return out;
+      }).track_scroll(this.scroll).on_item_click((key, cx) => this.toggle(key, cx)))
+      .child(Scrollbar.vertical(id).absolute().inset_0());
+  }
+
+  composer(t) {
+    const empty = !(this.last ?? "").trim() && !this.files.length;
+    // The placeholder is drawn here rather than by the box, so that offering the agent's own
+    // prompt line in its place needs no opaque patch over the box — which is what was hiding the
+    // caret. Nothing is painted over: the caret sits in the 2px left of the text.
+    const typing = Boolean((this.last ?? "").trim());
+    const offer = !typing && this.hint?.addr === this.showing ? this.hint.text : "";
+    const ghost = typing ? "" : (offer || "Reply to the agent");
+    const ask = this.ask?.addr === this.showing ? this.ask : null;
+    const option = (o) => h_flex().id(`ask-${o.n}`).h(28).px(10).gap(7).flex_none().items_center().rounded(8)
+      .border_1().border_color(o.on ? t.accent : t.input).bg(o.on ? t.accent + "1a" : t.background)
+      .text_size(body() * 0.85).text_color(t.foreground).cursor_pointer()
+      .hover((st) => st.bg(t.hover))
+      .on_click((_e, cx) => cx.spawn((cx) => this.answer(o.n, cx)))
+      .child(div().text_color(t.dim).child(String(o.n)))
+      .child(div().truncate().child(o.label));
+    const use = div().id("chat-use").flex_none().self_center().px(8).h(22).flex().items_center().rounded(6)
+      .bg(t.raised).text_size(body() * 0.8).text_color(t.muted).font_medium()
+      .hover((st) => st.text_color(t.foreground))
+      .on_click((_e, cx) => { this.accept(); cx.notify(); })
+      .child("Use");
+    const ink = settings()?.dark ? CODE_INK.dark : CODE_INK.light;
+    const send = div().id("chat-send").size(28).flex_none().flex().items_center().justify_center().rounded(14)
+      .bg(empty || this.sending ? t.raised : t.solid)
+      .text_color(empty || this.sending ? t.dim : t.solid_foreground)
+      .when(!empty && !this.sending, (el) => el.hover((s) => s.opacity(0.88)))
+      .on_click((_e, cx) => cx.spawn((cx) => this.send(cx)))
+      .child(this.sending ? svg("mods/workspace-chrome/spinner.svg").size(13).spin(900) : div().text_size(13).child("↑"));
+    // A pasted image, until the message it belongs to goes. Click one to drop it.
+    const thumbs = h_flex().w_full().gap(6).children(this.files.map((f, i) =>
+      div().id(`chat-att-${i}`).size(44).flex_none().rounded(8).overflow_hidden()
+        .border_1().border_color(t.border)
+        .hover((st) => st.border_color(t.blocked))
+        .on_click((_e, cx) => { this.files = this.files.filter((x) => x !== f); cx.notify(); })
+        .child(image(f.src).size(44))));
+    return v_flex().id("chat-composer").w_full().flex_none().px(SCREEN.body).pt(2).pb(12).gap(5).items_center()
+      // What the agent is waiting on, answered by its number exactly as in the terminal.
+      .when(Boolean(ask), (el) => el.child(v_flex().w_full().max_w(column(this.width)).gap(8).px(12).py(10)
+        .rounded(14).bg(t.canvas).border_1().border_color(t.accent + "55")
+        .when(Boolean(ask.question), (e2) => e2.child(div().text_size(body() * 0.9).text_color(t.foreground).child(ask.question)))
+        .child(h_flex().w_full().gap(7).items_center().overflow_x_scrollbar().children(ask.options.map(option)))))
+      .child(v_flex().w_full().max_w(column(this.width)).px(12).py(8).gap(7).rounded(14)
+        .bg(t.canvas).border_1().border_color(t.input)
+        .when(Boolean(this.files.length), (el) => el.child(thumbs))
+        .child(h_flex().w_full().gap(8).items_end()
+          // The row is as tall as the send button, so the text centres itself against it rather
+          // than sitting on the baseline the button's bottom edge sets.
+          .child(div().flex_1().min_w(0).self_center().relative().text_size(body()).text_color(t.foreground)
+            .child(Textarea.new(this.input).w_full().token((ctx) => div()
+              .px(4).rounded(4).bg(t.hover).font_family("monospace").text_size(body() * 0.9).text_color(ink)
+              .child(String(ctx?.token?.text ?? "").replace(/`/g, ""))))
+            .when(Boolean(ghost), (el) => el.child(div().absolute().left(2).right_0().top_0()
+              .text_color(t.dim).truncate().child(ghost))))
+          .when(Boolean(offer), (el) => el.child(use))
+          .child(send)))
+      .when(Boolean(this.note), (el) => el.child(div().w_full().max_w(column(this.width)).text_size(body() * 0.85).text_color(t.blocked).child(this.note)));
+  }
+
+  render() {
+    const t = theme();
+    scale(Number(settings()?.zoom) || 1);
+    const a = this.agent();
+    const root = v_flex().id("chat-root").size_full().overflow_hidden()
+      .text_color(t.foreground).rounded(PANE.radius)
+      .on_click(() => this.input.focus())
+      .on_size_change((size, cx) => {
+        if (Math.abs((size?.width ?? 0) - this.width) > 1) { this.width = size.width; cx.notify(); }
+      })
+      .child(this.head(t, a));
+    if (!a) return root.child(this.middle(t, "No agent in this tab.",
+      this.bootErr ?? "Start one in the terminal, or switch this tab to Terminal."));
+    if (a.app && a.app !== "claude-code") {
+      return root.child(this.middle(t, `${a.program?.name ?? a.app} keeps its own log.`, "This chat reads Claude Code conversations; use Terminal for this agent."));
+    }
+    const log = this.log(a);
+    if (log.err) return root.child(this.middle(t, log.err, log.path ?? "")).child(this.composer(t));
+    if (!log.rows.length) return root.child(this.middle(t, "Nothing in this conversation yet.", "")).child(this.composer(t));
+    return root.child(v_flex().relative().flex_1().min_h(0)
+      .child(this.feed(t, log, a))
+      .child(v_flex().absolute().left_0().right_0().bottom_0().child(this.composer(t))));
+  }
+}
