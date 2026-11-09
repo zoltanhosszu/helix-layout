@@ -2,9 +2,11 @@
 //
 // Claude Code keeps a JSON Lines log per session, at
 // ~/.claude/projects/<the folder, every character that is not a letter or digit turned into "-">/<id>.jsonl.
-// Nothing ties a terminal to its session: herdr-core records no session id, and claude opens the
-// file only while it writes, so the newest log under the agent's folder is the one shown. Two
-// agents in one folder therefore share a view; worktrees, a folder each, do not.
+// What ties a terminal to its session is Claude Code's own registry: every running claude writes
+// ~/.claude/sessions/<its pid>.json with the session it is in and the folder it started in, and
+// herdr-core reports the pid in front of each terminal. So the log shown is that session's, and two
+// agents in one folder each get their own. Only where that cannot be read (an older claude, or a
+// tool's process in front for a moment) does the newest log under the folder stand in.
 //
 // Almost none of that file is the conversation. A 22 MB log here held 17 messages and 22 MB of
 // tool results, pasted images and request blobs, so reading its tail and picking messages out of
@@ -14,7 +16,7 @@
 // for the last WANT messages; later reads start where the last one stopped, so a poll costs only
 // what the agent has written since.
 
-import { exec } from "herdr";
+import { exec, hc } from "herdr";
 
 const WANT = 400;           // messages the first read brings back: a long conversation, not a glimpse
 const RELOCATE_MS = 20000;  // how often to look again for a newer log (a /clear starts one)
@@ -59,13 +61,50 @@ def slim(e):
                             "is_error": bool(b.get("is_error"))})
             elif k == "tool_use":
                 src = b.get("input") or {}
-                inp = {f: str(src[f])[:300] for f in FIELDS if isinstance(src.get(f), (str, int, float))}
+                # A command is kept whole (within reason): a permission card shows it to be approved,
+                # and a cut-off command is not the one being approved.
+                inp = {f: str(src[f])[:8000 if f == "command" else 300] for f in FIELDS
+                       if isinstance(src.get(f), (str, int, float))}
                 if isinstance(src.get("todos"), list):
                     inp["todos"] = [None] * len(src["todos"])
                 out.append({"type": "tool_use", "id": b.get("id"), "name": b.get("name"), "input": inp})
         c = out
     return json.dumps({"type": e.get("type"), "uuid": e.get("uuid"),
                        "message": {"role": m.get("role"), "content": c}}, separators=(",", ":"))
+
+# What the footer under the conversation says about this agent: the model that answered last,
+# the permission mode in force, and how much of the context window is spent. All three are in the
+# log already; none of them is a message, so they travel beside the rows rather than as one.
+meta = {}
+USED = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+
+def note(e):
+    t = e.get("type")
+    if t == "permission-mode":
+        meta["mode"] = e.get("permissionMode") or meta.get("mode")
+        return True
+    # Nothing in a log names the context window, so the most this conversation ever held stands
+    # in for it: a compaction says how big it had grown, and the answers say it the rest of the
+    # time. The reader only reports that high-water mark; which window it implies is the drawing's
+    # business.
+    if t == "system" and e.get("subtype") == "compact_boundary":
+        pre = (e.get("compactMetadata") or {}).get("preTokens")
+        if isinstance(pre, int) and pre > 0:
+            meta["peak"] = max(meta.get("peak", 0), pre)
+        return True
+    if t == "assistant":
+        m = e.get("message") or {}
+        model = m.get("model")
+        if isinstance(model, str) and not model.startswith("<"):
+            meta["model"] = model
+        u = m.get("usage") or {}
+        spent = sum(int(u.get(k) or 0) for k in USED if isinstance(u.get(k), int))
+        # The newest answer carries the whole prompt it was given, so its own total is the
+        # conversation's: a sum over answers would count the same context once per turn.
+        if spent:
+            meta["used"] = spent
+            meta["peak"] = max(meta.get("peak", 0), spent)
+    return False
 
 keep = deque(maxlen=arg) if mode == "head" else None
 pos = 0 if mode == "head" else arg
@@ -79,12 +118,16 @@ with open(path, "rb") as f:
         if len(raw) > MAX_LINE:
             continue
         if (b'"type":"user"' not in raw and b'"type":"assistant"' not in raw
-                and b'"turn_duration"' not in raw):
+                and b'"turn_duration"' not in raw and b'"permission-mode"' not in raw
+                and b'compact_boundary' not in raw):
             continue
         try:
-            line = slim(json.loads(raw))
+            e = json.loads(raw)
         except Exception:
             continue
+        if note(e):
+            continue
+        line = slim(e)
         if line is None:
             continue
         if keep is None:
@@ -93,6 +136,8 @@ with open(path, "rb") as f:
             keep.append(line)
 if keep:
     sys.stdout.write("\\n".join(keep) + "\\n")
+if meta:
+    sys.stdout.write("##" + json.dumps(meta, separators=(",", ":")) + "\\n")
 sys.stdout.write("@@%d\\n" % pos)
 `;
 
@@ -108,6 +153,36 @@ async function sh(script, on) {
     return { code: r.code, out: r.stdout ?? "", err: (r.stderr ?? "").trim() };
   } catch (e) {
     return { code: -1, out: "", err: String(e?.message ?? e) };
+  }
+}
+
+// Prints the log of the session a claude process is in, from its registry entry; exits 4 without
+// one, and 5 when the session is known but has not written its log yet (nothing said so far).
+const SESSION = `
+import json, os, re, sys
+try:
+    e = json.load(open(os.path.expanduser("~/.claude/sessions/%s.json" % int(sys.argv[1]))))
+except Exception:
+    sys.exit(4)
+slug = re.sub(r"[^a-zA-Z0-9]", "-", e.get("cwd") or "")
+path = os.path.expanduser("~/.claude/projects/%s/%s.jsonl" % (slug, e.get("sessionId") or ""))
+sys.stdout.write(path)
+sys.exit(0 if os.path.isfile(path) else 5)
+`;
+
+/** The session running in this terminal: { path, ready } (ready: its log exists yet), or null
+ *  when that cannot be told. */
+async function sessionLog(address, on) {
+  try {
+    const r = await hc(["get", address, "--json"]);
+    const pid = JSON.parse(r.stdout || "{}").foreground?.pid;
+    if (!pid) return null;
+    const found = await exec("python3", ["-c", SESSION, String(pid)], { on });
+    const path = (found.stdout ?? "").trim();
+    if (!path || (found.code !== 0 && found.code !== 5)) return null;
+    return { path, ready: found.code === 0 };
+  } catch {
+    return null;
   }
 }
 
@@ -133,7 +208,11 @@ async function read(path, mode, arg, on) {
   const lines = String(r.stdout ?? "").split("\n").filter(Boolean);
   const last = lines.pop() ?? "";
   if (!last.startsWith("@@")) return { err: "The log reader answered with something unexpected." };
-  return { pos: Number(last.slice(2)), lines };
+  let meta = null;
+  if (lines[lines.length - 1]?.startsWith("##")) {
+    try { meta = JSON.parse(lines.pop().slice(2)); } catch { /* a line half written: next poll */ }
+  }
+  return { pos: Number(last.slice(2)), lines, meta };
 }
 
 // Context Claude Code injects into a user message. It is not what the person typed, so it goes;
@@ -240,6 +319,8 @@ export class Log {
 
   reset() {
     this.off = -1;
+    this.meta = {};         // model, permission mode, tokens spent: what the footer says
+    this.metaChanged = false;
     this.ended = false;
     this.rows = [];
     this.group = null;      // the open run of tool calls, collapsed into one row
@@ -260,8 +341,24 @@ export class Log {
   // One poll: find the log if needed, then take what the reader has for us.
   async pull() {
     const now = Date.now();
-    if (!this.path || now - this.locatedAt > RELOCATE_MS) {
-      const found = await locate(this.cwd, this.on);
+    if (!this.path || this.waiting || now - this.locatedAt > RELOCATE_MS) {
+      // The session's own log first. A log found that way is kept when a later look cannot say
+      // (a tool's process in front of claude for a moment): the folder's newest would be a guess,
+      // and in a folder two agents share, the other one's conversation.
+      const own = await sessionLog(this.address, this.on);
+      if (own) this.bySession = true;
+      // A session that has said nothing yet has no log: it is an empty conversation, looked for
+      // again on every poll so its first message shows as soon as it is written.
+      this.waiting = Boolean(own && !own.ready);
+      if (this.waiting) {
+        this.locatedAt = Date.now();
+        if (this.path) { this.path = null; this.reset(); }
+        this.err = "Nothing said in this conversation yet.";
+        return true;
+      }
+      const found = own ? { path: own.path, why: null }
+        : this.bySession && this.path ? { path: this.path, why: null }
+        : await locate(this.cwd, this.on);
       this.locatedAt = Date.now();
       if (found.path && found.path !== this.path) { this.path = found.path; this.reset(); this.changed = true; }
       this.err = found.why;
@@ -273,7 +370,18 @@ export class Log {
     this.err = null;
     if (r.pos < this.off) { this.reset(); return true; }   // the log was replaced under us
     this.off = r.pos;
-    if (!r.lines.length) return false;
+    // A later read only sees what was written since, so what it says about the agent is laid
+    // over what is known rather than replacing it.
+    if (r.meta) {
+      const next = { ...this.meta, ...r.meta };
+      if (JSON.stringify(next) !== JSON.stringify(this.meta)) { this.meta = next; this.metaChanged = true; }
+    }
+    if (!r.lines.length) {
+      const moved = this.metaChanged === true;   // nothing said, but what is known of it changed
+      this.metaChanged = false;
+      return moved;
+    }
+    this.metaChanged = false;
     this.changed = false;
     for (const line of r.lines) this.ingest(line);
     if (this.changed) this.grewAt = Date.now();
@@ -334,7 +442,8 @@ export class Log {
         this.push({ id: `${e.uuid}-k`, k: "think", text: b.thinking });
       } else if (b.type === "tool_use") {
         const call = { id: b.id, name: b.name, title: toolTitle(b.name, b.input), state: "running",
-          cmd: String((b.input ?? {}).command ?? "") };
+          cmd: String((b.input ?? {}).command ?? ""), desc: String((b.input ?? {}).description ?? ""),
+          file: String((b.input ?? {}).file_path ?? (b.input ?? {}).notebook_path ?? "") };
         this.openGroup(e.uuid).calls.push(call);
         this.calls.set(b.id, call);
         this.changed = true;

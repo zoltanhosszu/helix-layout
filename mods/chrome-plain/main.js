@@ -15,7 +15,7 @@ function find(node, id) {
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 // The sidebar wears a palette of its own: the deep navy of the reference, rather than whatever
 // chrome the app's theme gives the rest of the window. Only the names the sidebar paints with are
-// replaced \u2014 a status colour (working, blocked, done) still comes from the theme, so an agent
+// replaced — a status colour (working, blocked, done) still comes from the theme, so an agent
 // means the same thing on both sides of the window.
 const SIDE = {
   chrome: "#111729", background: "#111729", surface: "#161d31", raised: "#1a2234",

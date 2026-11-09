@@ -35,6 +35,17 @@ const NAME_X = ROW_PX + AVATAR + NAME_GAP;
 const DOT_X = ROW_PX + (AVATAR - DOT) / 2;
 // Programs that are an agent even when they report no status (see lookRunning).
 const AGENT_RUN = /^(claude|codex|aider|pi|goose|amp|cursor-agent)$/;
+const LOOK_MS = 10000;   // how often a terminal that is no agent is asked about again
+const BUSY_MS = 2000;    // how often one that is has its title looked at again
+// An agent that reports no status still says it is thinking in its terminal's title: Claude Code
+// spins a quarter circle at the head of it for as long as a turn runs, and drops it when the turn
+// ends. The screen says so too, but it scrolls and the echo of a command can fake it — the title
+// is one short string that cannot.
+const TITLE_SPIN = /^[\u25d0-\u25d3]/;
+// Statusless agents with a turn in flight, for the rows here and the window header.
+const WORKING = "chat.working";
+// And which program each of them turned out to be, for the footer's "Claude".
+const PROGRAMS = "chat.programs";
 // Agents whose finished turn has already been read in a chat half (see lookSeen). The work
 // header reads the same list, so the two agree on which dots are still worth showing.
 const SEEN = "chat.seen";
@@ -50,7 +61,7 @@ const tabWhere = (s, c, ps) => {
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // The sidebar wears a palette of its own: the deep navy of the reference, rather than whatever
 // chrome the app's theme gives the rest of the window. Only the names the sidebar paints with are
-// replaced \u2014 a status colour (working, blocked, done) still comes from the theme, so an agent
+// replaced — a status colour (working, blocked, done) still comes from the theme, so an agent
 // means the same thing on both sides of the window.
 const SIDE = {
   chrome: "#111729", background: "#111729", surface: "#161d31", raised: "#1a2234",
@@ -73,6 +84,50 @@ const CANDIDATES = [
   "public/favicon.ico", "favicon.ico",
 ];
 const quote = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
+// Where none of those is, the icon is looked for anywhere near the top of the folder — a gem's docs
+// site, a monorepo's app — by its usual names, best first, the shallowest of each name winning.
+// Dependencies, build output and tests are skipped: a test app's icon is the framework's, not the
+// project's.
+const NAMES = ["favicon.svg", "favicon.png", "favicon-32x32.png", "apple-touch-icon.png", "favicon.ico"];
+const SKIP = ["node_modules", ".git", "vendor", "tmp", "log", "test", "tests", "spec", "coverage", "dist", "build"];
+const SEARCH = `for n in ${NAMES.map(quote).join(" ")}; do `
+  + `f=$(find . -maxdepth 4 \\( ${SKIP.map((d) => `-name ${quote(d)}`).join(" -o ")} \\) -prune -o -type f -iname "$n" -print 2>/dev/null`
+  + ` | awk -F/ '{ print NF, $0 }' | sort -n | head -1 | cut -d' ' -f2-); `
+  + `[ -n "$f" ] && { printf '%s' "$PWD/\${f#./}"; exit 0; }; done; exit 2`;
+// The sidebar is always dark, so an icon is taken in its dark form. A project may keep that as a
+// file beside the light one (favicon-dark.svg and the like)...
+const DARK_SIBLING = (src) => `d=$(dirname ${quote(src)}); b=$(basename ${quote(src)}); s="\${b%.*}"; e="\${b##*.}"; `
+  + `for f in "$d/$s-dark.$e" "$d/\${s}_dark.$e" "$d/$s.dark.$e" "$d/$s-dark.svg" "$d/$s-dark.png"; do `
+  + `[ -f "$f" ] && { printf '%s' "$f"; exit 0; }; done; exit 1`;
+// ...or inside one SVG, as rules under @media (prefers-color-scheme: dark). Herdr draws SVGs
+// without media queries, so the copy has them settled: the dark rules lose their wrapper (they
+// come after the light ones, so they win), and rules kept for a light scheme go.
+const DARKEN = String.raw`
+import re, sys
+p = sys.argv[1]
+s = open(p, encoding="utf-8").read()
+def unwrap(s, scheme, keep):
+    pat = re.compile(r"@media\s*\(\s*prefers-color-scheme\s*:\s*" + scheme + r"\s*\)\s*\{")
+    out, i = [], 0
+    while True:
+        m = pat.search(s, i)
+        if not m:
+            out.append(s[i:])
+            return "".join(out)
+        out.append(s[i:m.start()])
+        depth, j = 1, m.end()
+        while j < len(s) and depth:
+            depth += {"{": 1, "}": -1}.get(s[j], 0)
+            j += 1
+        if keep:
+            out.append(s[m.end():j - 1])
+        i = j
+t = unwrap(unwrap(s, "dark", True), "light", False)
+if t != s:
+    open(p, "w", encoding="utf-8").write(t)
+`;
+// Bumped when what a copy holds changes, so icons copied the old way are copied again.
+const ICON_STORE = "favicons.dark2";
 // A short, steady name for a folder, so the copy can be found again without keeping a map of paths.
 function stamp(key) {
   let h = 5381;
@@ -113,11 +168,13 @@ export default class Spaces extends View {
     this.pressed = null;
     this.over = null;
     this.machines = [];
-    this.icons = JSON.parse(localStorage.getItem("favicons") ?? "{}"); // machine|folder -> path under the home, or ""
+    // machine|folder -> path under the home. A folder where none was found is looked at again on
+    // the next start: an icon may have been added since, or the search learned a new place.
+    this.icons = Object.fromEntries(Object.entries(JSON.parse(localStorage.getItem(ICON_STORE) ?? "{}")).filter(([, v]) => v));
     this.iconBusy = false;
     this.running = {};       // terminal -> { at, agent }: what a statusless terminal is running
     this.runningBusy = false;
-    cx.timer.every(4000, (cx) => cx.spawn((cx) => this.lookRunning(cx)));
+    cx.timer.every(1000, (cx) => cx.spawn((cx) => this.lookRunning(cx)));
     cx.spawn((cx) => this.lookRunning(cx));
     cx.timer.every(1000, (cx) => this.lookSeen(cx));
     this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
@@ -331,25 +388,40 @@ export default class Spaces extends View {
     if (this.runningBusy) return;
     const known = new Set(agents().map((a) => a.terminal ?? a.address));
     const now = Date.now();
+    const seen = (p) => this.running[p.terminal] ?? {};
+    // One terminal per turn: a known agent has its screen read often, since that is the only
+    // place its work shows; anything else is only asked about now and then.
+    // Nobody is watching a window that isn't in front, so its agents are looked at no more
+    // often than anything else is asked about.
+    const busyMs = window().active ? BUSY_MS : LOOK_MS;
     const next = panes().find((p) => p.terminal && !p.app && !known.has(p.terminal)
-      && now - (this.running[p.terminal]?.at ?? 0) > 10000);
+      && now - (seen(p).at ?? 0) > (seen(p).agent ? busyMs : LOOK_MS));
     if (!next) return;
+    const was = this.running[next.terminal] ?? { agent: false, working: false };
     this.runningBusy = true;
-    this.running[next.terminal] = { at: now, agent: this.running[next.terminal]?.agent ?? false };
-    let agent = false;
+    this.running[next.terminal] = { ...was, at: now };
+    let agent = false, working = false, program = "";
     try {
       const r = await hc(["get", next.terminal, "--json"]);
-      const fg = JSON.parse(r.stdout || "{}").foreground ?? {};
+      const t = JSON.parse(r.stdout || "{}");
+      const fg = t.foreground ?? {};
       const argv0 = String((fg.argv ?? [])[0] ?? "").split("/").pop();
-      agent = AGENT_RUN.test(String(fg.name ?? "")) || AGENT_RUN.test(argv0);
+      const called = [String(fg.name ?? ""), argv0].find((n) => AGENT_RUN.test(n)) ?? "";
+      agent = Boolean(called);
+      program = called;
+      working = agent && TITLE_SPIN.test(String(t.title ?? ""));
     } catch { /* the terminal went away, or core did not answer */ } finally {
       this.runningBusy = false;
     }
-    const was = this.running[next.terminal]?.agent;
-    this.running[next.terminal] = { at: Date.now(), agent };
-    const found = Object.entries(this.running).filter(([, v]) => v.agent).map(([k]) => k).sort();
+    this.running[next.terminal] = { at: Date.now(), agent, working: agent && working, program };
+    const mine = Object.entries(this.running).filter(([, v]) => v.agent);
+    const found = mine.map(([k]) => k).sort();
+    const busy = mine.filter(([, v]) => v.working).map(([k]) => k).sort();
     if (JSON.stringify(found) !== JSON.stringify(shared("chat.running") ?? [])) setShared("chat.running", found);
-    if (agent !== was) cx.notify();
+    if (JSON.stringify(busy) !== JSON.stringify(shared(WORKING) ?? [])) setShared(WORKING, busy);
+    const named = Object.fromEntries(mine.filter(([, v]) => v.program).map(([k, v]) => [k, v.program]));
+    if (JSON.stringify(named) !== JSON.stringify(shared(PROGRAMS) ?? {})) setShared(PROGRAMS, named);
+    if (agent !== was.agent || (agent && working !== was.working)) cx.notify();
   }
 
   /** Herdr turns an agent's "done" into "idle" once the person looks at it, and looking means
@@ -414,12 +486,18 @@ export default class Spaces extends View {
       const agent = list.find((a) => a.tab === c.id);
       const probed = !agent && ps.some((p) => p.tab === c.id && p.terminal && this.running[p.terminal]?.agent);
       const on = c.id === here;
-      const mark = agent || probed
-        ? div().size(DOT).flex_none().rounded(DOT / 2).bg(tone(t, this.seenDone(agent) ?? "unknown"))
-        : svg("mods/workspace-chrome/terminal.svg").size(11).flex_none().text_color(t.dim);
+      const term = ps.find((p) => p.tab === c.id && p.terminal)?.terminal ?? null;
+      const status = this.seenDone(agent)
+        ?? (probed && (shared(WORKING) ?? []).includes(term) ? "working" : null);
+      // A working agent turns instead of sitting there, the same spinner the window header shows.
+      const mark = status === "working"
+        ? svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)
+        : agent || probed
+          ? div().size(DOT).flex_none().rounded(DOT / 2).bg(tone(t, status ?? "unknown"))
+          : svg("mods/workspace-chrome/terminal.svg").size(11).flex_none().text_color(t.dim);
       const quiet = !on && !agent?.status;
       const git = this.git[tabWhere(w, c, ps) ?? ""] ?? null;
-      return h_flex().id(`space-tab-${c.id}`).h(30).pl(DOT_X).pr(ROW_PX).gap(NAME_X - DOT_X - DOT)
+      return h_flex().id(`space-tab-${c.id}`).h(30).pl(ROW_PX).pr(ROW_PX).gap(NAME_GAP)
         .items_center().rounded(ROW_RADIUS)
         .cursor_pointer().hover((st) => st.bg(t.hover))
         .when(on, (el) => el.bg(t.selected))
@@ -430,7 +508,9 @@ export default class Spaces extends View {
           if (!w.active) run("space.select", { id: w.id });
           run("tab.select", { id: c.id });
         })
-        .child(mark)
+        // The mark sits in the avatar's own column, so a dot, a spinner and a terminal's glyph
+        // all leave the name on the same edge.
+        .child(h_flex().w(AVATAR).flex_none().items_center().justify_center().child(mark))
         .child(div().flex_shrink(0).max_w(150).truncate().text_size(14)
           .text_color(quiet ? t.muted : t.foreground)
           .child(c.name))
@@ -555,7 +635,7 @@ export default class Spaces extends View {
 
   // After the name: a space says which repo it is in ("herdr"), even when its name already says
   // as much, and each
-  // tab under it says the branch it is on ("spike \u21912 \u21931") \u2014 a tab is where the branch
+  // tab under it says the branch it is on ("spike \u21912 \u21931") — a tab is where the branch
   // actually lives, since two tabs of one space can sit in different worktrees. A worktree row
   // leaves the repo out: it is drawn under that repo's own row. A branch goes when the row's name
   // already says it, and master/main go: nearly every space is on one.
@@ -588,12 +668,16 @@ export default class Spaces extends View {
     try {
       const list = CANDIDATES.map(quote).join(" ");
       const found = await exec("sh", ["-c",
-        `cd ${quote(folder)} 2>/dev/null || exit 1; for f in ${list}; do [ -f "$f" ] && { printf '%s' "$PWD/$f"; exit 0; }; done; exit 2`],
+        `cd ${quote(folder)} 2>/dev/null || exit 1; for f in ${list}; do [ -f "$f" ] && { printf '%s' "$PWD/$f"; exit 0; }; done; ${SEARCH}`],
         { on: machine ?? undefined });
-      const src = (found.stdout ?? "").trim();
+      let src = (found.stdout ?? "").trim();
       if (found.code === 0 && src) {
+        const dark = await exec("sh", ["-c", DARK_SIBLING(src)], { on: machine ?? undefined });
+        if (dark.code === 0 && (dark.stdout ?? "").trim()) src = dark.stdout.trim();
         const svgIcon = src.endsWith(".svg");
-        const name = `${stamp(key)}${svgIcon ? ".svg" : ".png"}`;
+        // Named after the store too: a copy made a new way gets a new name, so nothing drawn
+        // from the old file is reused for it.
+        const name = `${stamp(`${ICON_STORE}|${key}`)}${svgIcon ? ".svg" : ".png"}`;
         const dest = `${appHome()}/${ICONS}/${name}`;
         if (machine) {
           // Through herdr-core as text, then written back here: `exec` moves no bytes of its own.
@@ -603,6 +687,7 @@ export default class Spaces extends View {
         } else {
           await exec("cp", [src, dest]);
         }
+        if (svgIcon) await exec("python3", ["-c", DARKEN, dest]);
         // An .ico is not an image this app draws: make it one.
         if (src.endsWith(".ico")) {
           const png = await exec("sips", ["-s", "format", "png", dest, "--out", dest]);
@@ -612,7 +697,7 @@ export default class Spaces extends View {
       }
     } catch { /* no such folder, an unreachable machine, or nothing to copy */ } finally {
       this.iconBusy = false;
-      localStorage.setItem("favicons", JSON.stringify(this.icons));
+      localStorage.setItem(ICON_STORE, JSON.stringify(this.icons));
       cx.notify();
     }
   }

@@ -4,7 +4,9 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
 
 - `layouts/Helix.json` — the window: sidebar, header, the Chat/Terminal stack, the side panels.
   There is no tab bar: every tab is a row in the sidebar, and the two halves fill the work area.
-- `mods/chat` — the conversation, read from Claude Code's own session log, with the reply box.
+- `mods/chat` — the conversation, read from the terminal's own Claude Code session (found through
+  `~/.claude/sessions/<pid>.json`), with the reply box and a card for the agent's questions that
+  shows the exact command and answers to 1–9 and Enter.
 - `mods/work-header` — the window header: the agent's status, name and folder, Files and Changes,
   the branch's pull request, a dev server it started, and the Chat | Terminal switch.
 - `mods/pane-chat` — the pane header (a clone of Herdr's `pane`), for the Terminal half's splits.
@@ -13,7 +15,8 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
 - `mods/chrome-plain` — the sidebar's top and footer (a clone of Herdr's `workspace-chrome`), without
   the brand badge, Add machine or the sidebar toggle. It and the spaces list wear the sidebar's own
   dark palette, so the theme dresses only the rest of the window.
-- `mods/status-plain` — the bottom bar (a clone of Herdr's `workspace-status`), without the agent count.
+- `mods/work-footer` — the line under the conversation: agent, model, permission mode, and a ring
+  for how much of the context window is spent, all read from the session log by the chat.
 - `keys.json` — the key bindings, including `cmd-k` for the agent's suggested reply.
 
 The `.d.ts` and `jsconfig.json` files Herdr writes into every mod folder are left out; it puts them

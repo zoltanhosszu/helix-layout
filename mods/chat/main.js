@@ -18,7 +18,8 @@ const MODE = "chat.mode";           // "chat" | "term": the half the person last
 const DRAFTS = "chat.drafts";       // what is typed and not sent, per agent, kept across restarts
 const SETTLE_MS = 1200;             // typing settles this long before a draft is written away
 const SERVER_MS = 60000;            // between asking a dev server whether it is still answering
-const SERVERS = "chat.servers";     // folder → its dev server, kept once seen and while it answers
+const SERVERS = "chat.servers";
+const META = "chat.meta";          // terminal → what the footer says: model, mode, tokens spent     // folder → its dev server, kept once seen and while it answers
 const PR_MS = 60000;                // between asking GitHub about the branch's pull request
 const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
 const HINT_MS = 2500;               // how often the agent's own prompt line is read
@@ -32,7 +33,8 @@ const RULE = /^[\u2500\u2501\u2550_-]{8,}$/;
 // same — which is what the status and the dialog's own footer say.
 const OPTION = /^\s*[\u276f>]?\s*(\d+)[.)]\s+(.+?)\s*$/;
 const WAITING = /esc to cancel|to amend|enter to confirm|esc to interrupt the/i;
-const unbox = (l) => String(l).replace(/^[\s\u2502|]+/, "").replace(/[\s\u2502|]+$/, "");
+// A box's side is drawn with │. A plain | is left alone: in a shell command it is a pipe.
+const unbox = (l) => String(l).replace(/^[\s\u2502]+/, "").replace(/[\s\u2502]+$/, "");
 
 /** The question at the end of a screen, or null. */
 export function readAsk(lines, blocked) {
@@ -49,12 +51,54 @@ export function readAsk(lines, blocked) {
     if (m) options.push({ n: Number(m[1]), label: m[2].trim(), on: /[\u276f>]/.test(tail[i]) });
   }
   if (options.length < 2) return null;
-  let question = "";
+  const clean = (l) => unbox(l).replace(/^[\s\u2500\u256d\u2570\u2574-]+|[\s\u2500\u256e\u256f-]+$/g, "").trim();
+  let question = "", asked = -1;
   for (let i = start - 1; i >= 0 && i > start - 5; i--) {
-    const t = unbox(tail[i]).replace(/^[\s\u2500\u256d\u2570\u2574-]+|[\s\u2500\u256e\u256f-]+$/g, "").trim();
-    if (t) { question = t; break; }
+    if (clean(tail[i])) { question = clean(tail[i]); asked = i; break; }
   }
-  return { question, options };
+  return { question, options, ...askContext(lines, lines.length - tail.length + asked) };
+}
+
+// What the question is about. Above "Do you want to proceed?" Claude Code draws the request, up to
+// the rule that opens the prompt: the tool ("Bash command"), the description, then — between dashed
+// rules (╌) — the command in a │ gutter, and under it a note on why it is asking ("Reads outside the
+// working directories are blocked…"). The command is not taken from here: the screen wraps it at its
+// width, and the session log holds it whole (see pending). Only what the log lacks is read off the
+// screen — the tool's title and the note — plus the command as a fallback for when the log has none.
+const EDGE = /^\s*(?:[\u2500\u2501\u2550_]{8,}|[\u256d\u2570\u250c\u2514].*)\s*$/;
+const DASHED = /^\s*[\u254c\u254d\u2504\u2505\u2508\u2509-]{8,}\s*$/;
+const CONTEXT_LINES = 30;
+// A long command shows its first lines until asked for all of it: a heredoc can run to hundreds.
+// A font by name: the generic "monospace" is not resolved here and falls back to the UI font.
+const MONO = "Menlo";
+const CODE_LINES = 8, CODE_CHARS = 700;
+function clip(code, open) {
+  const lines = String(code).split("\n");
+  const long = lines.length > CODE_LINES || code.length > CODE_CHARS;
+  if (!long) return { text: code, more: "" };
+  const more = lines.length > CODE_LINES ? `${lines.length - CODE_LINES} lines` : `${code.length - CODE_CHARS} characters`;
+  if (open) return { text: code, more };
+  return { text: lines.slice(0, CODE_LINES).join("\n").slice(0, CODE_CHARS).replace(/\s*$/, " …"), more };
+}
+const prose = (ls) => ls.map((l) => unbox(l).trim()).filter(Boolean).join(" ");
+
+function askContext(lines, asked) {
+  const none = { title: "", note: "", screenCmd: "" };
+  if (asked < 1) return none;
+  const block = [];
+  for (let i = asked - 1; i >= 0 && i >= asked - CONTEXT_LINES; i--) {
+    if (EDGE.test(lines[i]) || lines[i].startsWith(PROMPT)) break;
+    block.unshift(lines[i]);
+  }
+  // Sections between dashed rules: [title and description, command, note].
+  const parts = [[]];
+  for (const l of block) DASHED.test(l) ? parts.push([]) : parts[parts.length - 1].push(l);
+  const head = parts[0].map((l) => unbox(l).trim()).filter(Boolean);
+  if (!head.length) return none;
+  // A wrapped command line breaks at a space, so joining the pieces with one restores it closely
+  // enough for a fallback.
+  return { title: head[0], note: parts.length > 2 ? prose(parts.slice(2).flat()) : "",
+    screenCmd: parts.length > 1 ? prose(parts[1]) : head.slice(1).join("\n") };
 }
 
 // What the prompt shows when it holds nothing of its own.
@@ -114,6 +158,15 @@ export default class Chat extends View {
     this.input.on("change", (_e, cx) => {
       this.prev = this.last;
       this.last = this.input.value();
+      // With a question up and the box empty, a digit answers it, as in the terminal: the key
+      // picks that option instead of being typed. Anything else is a reply as usual.
+      const pick = this.pickKey(this.prev, this.last);
+      if (pick) {
+        this.input.set_value("");
+        this.last = "";
+        cx.spawn((cx) => this.answer(pick, cx));
+        return;
+      }
       this.typedAt = Date.now();
       if (this.note) this.note = null;   // typing again puts the last failure behind us
       this.markCode();
@@ -125,6 +178,10 @@ export default class Chat extends View {
     // "chat:newline" is the way to put a line break in with something other than Shift.
     this.input.on("submit", (e, cx) => {
       if (e?.shift) return;
+      // Enter on an empty box takes the highlighted option, as Enter does in the terminal.
+      const ask = this.ask?.addr === this.showing ? this.ask : null;
+      const chosen = ask && !this.input.value().trim() ? ask.options.find((o) => o.on) : null;
+      if (chosen) { cx.spawn((cx) => this.answer(chosen.n, cx)); return; }
       cx.spawn((cx) => this.send(cx));
     });
     // A paste the box could not take as text is an image (or a file): it goes to the message.
@@ -292,6 +349,7 @@ export default class Chat extends View {
       const log = this.log(a);
       const changed = await log.pull();
       this.settle(log);
+      this.publishMeta(a, log);
       await this.checkServer(findServer(log.rows), a, cx);
       if (changed) {
         if (this.follow) this.toNewest(log);
@@ -391,10 +449,35 @@ export default class Chat extends View {
     } catch { /* the terminal went away, or core did not answer */ }
     if (NOT_A_HINT.some((re) => re.test(text))) text = "";
     const hint = text ? { addr: a.terminal, text } : null;
-    const was = `${this.hint?.text ?? ""}|${JSON.stringify(this.ask?.options ?? null)}`;
+    const was = `${this.hint?.text ?? ""}|${JSON.stringify(this.ask ?? null)}`;
     this.hint = hint;
+    // A new question starts folded: "show all" was for the one before it.
+    if (JSON.stringify(ask) !== JSON.stringify(this.ask ? { ...this.ask, addr: undefined } : null)) this.askOpen = false;
     this.ask = ask ? { addr: a.terminal, ...ask } : null;
-    return was !== `${this.hint?.text ?? ""}|${JSON.stringify(this.ask?.options ?? null)}`;
+    return was !== `${this.hint?.text ?? ""}|${JSON.stringify(this.ask ?? null)}`;
+  }
+
+  /** What a permission question is asking to do. The call waiting on it is the newest in the
+   *  log without an answer: its command comes whole from there, not as the screen wrapped it.
+   *  Only with no such call (a question that is not about a tool) is the screen's copy used. */
+  request(ask) {
+    const rows = this.logs.get(ask.addr)?.rows ?? [];
+    for (let i = rows.length - 1; i >= 0 && i >= rows.length - 6; i--) {
+      if (rows[i].k !== "tools") continue;
+      const call = [...(rows[i].calls ?? [])].reverse().find((c) => c.state === "running");
+      if (!call) break;
+      const code = call.cmd || call.file || "";
+      const desc = call.desc && call.desc !== code ? call.desc : "";
+      return { desc, code: code || call.title || "" };
+    }
+    return { desc: "", code: ask.screenCmd ?? "" };
+  }
+
+  /** The option a keystroke picks: a single digit typed into an empty box while a question is up. */
+  pickKey(before, now) {
+    const ask = this.ask?.addr === this.showing ? this.ask : null;
+    if (!ask || before || !/^\d$/.test(now ?? "")) return 0;
+    return ask.options.some((o) => o.n === Number(now)) ? Number(now) : 0;
   }
 
   /** Answers the agent's question by pressing its number, as in the terminal. */
@@ -557,6 +640,22 @@ export default class Chat extends View {
   /** A server is offered only while something answers at it: a worktree's server is stopped when
    *  the work is done, and the conversation that started it still names the address. Asked from
    *  here, which is where the browser would open it. */
+  /** The model, the permission mode and the tokens spent, for the footer under the conversation.
+   *  The chat is what opens an agent's log, so it is what knows; terminals that have gone take
+   *  their entry with them. */
+  publishMeta(a, log) {
+    const meta = log.meta ?? {};
+    if (!Object.keys(meta).length) return;
+    const all = shared(META) ?? {};
+    // Only this agent's own entry is written, and only when it moved: another window's chat is
+    // publishing its own agent into the same place, and a copy that rewrote the whole map on
+    // every poll would spend its time undoing theirs.
+    if (JSON.stringify(all[a.terminal]) === JSON.stringify(meta)) return;
+    const live = new Set(panes().map((p) => p.terminal).filter(Boolean));
+    const kept = Object.fromEntries(Object.entries(all).filter(([k]) => live.has(k)));
+    setShared(META, { ...kept, [a.terminal]: meta });
+  }
+
   async checkServer(found, a, cx) {
     const key = a?.cwd ?? "";
     const seen = shared(SERVERS) ?? {};
@@ -717,13 +816,16 @@ export default class Chat extends View {
     const offer = !typing && this.hint?.addr === this.showing ? this.hint.text : "";
     const ghost = typing ? "" : (offer || "Reply to the agent");
     const ask = this.ask?.addr === this.showing ? this.ask : null;
+    const req = ask ? this.request(ask) : {};
+    const cut = clip(req.code ?? "", this.askOpen);
     const option = (o) => h_flex().id(`ask-${o.n}`).h(28).px(10).gap(7).flex_none().items_center().rounded(8)
       .border_1().border_color(o.on ? t.accent : t.input).bg(o.on ? t.accent + "1a" : t.background)
       .text_size(body() * 0.85).text_color(t.foreground).cursor_pointer()
       .hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => cx.spawn((cx) => this.answer(o.n, cx)))
       .child(div().text_color(t.dim).child(String(o.n)))
-      .child(div().truncate().child(o.label));
+      .max_w(column(this.width) - 40)
+      .child(div().min_w(0).truncate().child(o.label));
     const use = div().id("chat-use").flex_none().self_center().px(8).h(22).flex().items_center().rounded(6)
       .bg(t.raised).text_size(body() * 0.8).text_color(t.muted).font_medium()
       .hover((st) => st.text_color(t.foreground))
@@ -750,8 +852,24 @@ export default class Chat extends View {
       // What the agent is waiting on, answered by its number exactly as in the terminal.
       .when(Boolean(ask), (el) => el.child(v_flex().w_full().max_w(column(this.width)).gap(8).px(12).py(10)
         .rounded(14).bg(t.canvas).border_1().border_color(t.accent + "55")
-        .when(Boolean(ask.question), (e2) => e2.child(div().text_size(body() * 0.9).text_color(t.foreground).child(ask.question)))
-        .child(h_flex().w_full().gap(7).items_center().overflow_x_scrollbar().children(ask.options.map(option)))))
+        // What it is about to do: the tool, what it says it is doing, the exact command or file,
+        // and why it is asking — each its own part rather than the terminal's lines in a heap.
+        .when(Boolean(ask.title), (e2) => e2.child(div().text_size(body() * 0.72).font_semibold().text_color(t.muted).child(ask.title)))
+        .when(Boolean(req.desc), (e2) => e2.child(div().w_full().text_size(body() * 0.9).text_color(t.foreground).child(req.desc)))
+        // The command wraps like any text; no scroll box (text inside one is not laid out here). A
+        // long one shows its start, and a click shows it all.
+        .when(Boolean(req.code), (e2) => e2.child(v_flex().id("ask-code").w_full().px(10).py(8).gap(4).rounded(8)
+          .bg(t.background).border_1().border_color(t.border)
+          .when(cut.more, (el) => el.cursor_pointer().on_click((_e, cx) => { this.askOpen = !this.askOpen; cx.notify(); }))
+          .child(div().w_full().font_family(MONO).text_size(body() * 0.78).text_color(t.foreground).child(cut.text))
+          .when(cut.more, (el) => el.child(div().text_size(body() * 0.72).text_color(t.accent)
+            .child(this.askOpen ? "Show less" : `Show all (${cut.more} more)`)))))
+        .when(Boolean(ask.note), (e2) => e2.child(div().w_full().text_size(body() * 0.75).text_color(t.muted).child(ask.note)))
+        .when(Boolean(ask.question), (e2) => e2.child(h_flex().w_full().gap(8).items_baseline()
+          .child(div().flex_1().min_w(0).text_size(body() * 0.9).text_color(t.foreground).child(ask.question))
+          .child(div().flex_none().text_size(body() * 0.7).text_color(t.dim)
+            .child(`Press ${ask.options[0].n}\u2013${ask.options[ask.options.length - 1].n} or Enter`))))
+        .child(h_flex().w_full().flex_wrap().gap(7).items_center().children(ask.options.map(option)))))
       .child(v_flex().w_full().max_w(column(this.width)).px(12).py(8).gap(7).rounded(14)
         .bg(t.canvas).border_1().border_color(t.input)
         .when(Boolean(this.files.length), (el) => el.child(thumbs))
@@ -760,7 +878,7 @@ export default class Chat extends View {
           // than sitting on the baseline the button's bottom edge sets.
           .child(div().flex_1().min_w(0).self_center().relative().text_size(body()).text_color(t.foreground)
             .child(Textarea.new(this.input).w_full().token((ctx) => div()
-              .px(4).rounded(4).bg(t.hover).font_family("monospace").text_size(body() * 0.9).text_color(ink)
+              .px(4).rounded(4).bg(t.hover).font_family(MONO).text_size(body() * 0.9).text_color(ink)
               .child(String(ctx?.token?.text ?? "").replace(/`/g, ""))))
             .when(Boolean(ghost), (el) => el.child(div().absolute().left(2).right_0().top_0()
               .text_color(t.dim).truncate().child(ghost))))

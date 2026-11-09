@@ -24,9 +24,18 @@ const MODE = "chat.mode";           // the half the person last asked for, share
 const SERVERS = "chat.servers";     // folder → its dev server, published by the chat mod
 const RUNNING = "chat.running";     // terminals running an agent, published by the spaces list
 const SEEN = "chat.seen";           // agents whose finished turn has been read in the chat, same source
+const WORKING = "chat.working";     // statusless agents mid-turn, read off their screen by that list
 const PR_MS = 60000;                // between asking GitHub about the branch's pull request
 const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
 const AGENT_RUN = /^(claude|codex|aider|pi|goose|amp|cursor-agent)$/;
+// The bars above and below the conversation wear a flat grey of their own, with slate text on it,
+// rather than the theme's chrome: the conversation between them keeps the theme's own white.
+// Only these names are replaced — a status colour still comes from the theme.
+const BAR = {
+  chrome: "#f1f2f4", foreground: "#0f172a", muted: "#475569", dim: "#64748b",
+};
+const skin = () => ({ ...theme(), ...BAR });
+
 
 const folder = (cwd) => {
   if (!cwd) return "";
@@ -153,11 +162,12 @@ export default class Header extends View {
   }
 
   render() {
-    const t = theme();
+    const t = skin();
     const p = this.pane();
     const name = (p && ((p.program?.agent && p.program.name) || p.title)) || "Herdr";
     const server = (shared(SERVERS) ?? {})[p?.cwd ?? ""] ?? null;
-    const working = p?.status === "working";
+    // An agent started by hand reports no status, so the spaces list reads its screen instead.
+    const working = p?.status === "working" || (shared(WORKING) ?? []).includes(p?.terminal);
     // Herdr clears a "done" when the agent's terminal comes on screen; reading the same turn in
     // the chat counts too, and the spaces list keeps that tally (see its lookSeen).
     const done = p?.status === "done" && !(shared(SEEN) ?? []).includes(p.terminal);

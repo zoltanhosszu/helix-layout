@@ -156,7 +156,7 @@
           "id": "status",
           "type": "block",
           "content": {
-            "mod": "status-plain"
+            "mod": "work-footer"
           },
           "size": {
             "px": 41
