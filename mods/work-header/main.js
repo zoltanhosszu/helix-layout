@@ -4,9 +4,9 @@
 // branch's pull request, a dev server it started, and Chat | Terminal — so the conversation starts
 // at its first message. The switch is the layout's stack (STACK/CHAT/TERM), as in the chat mod.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, focused, theme, run, layout, exec, home, shared, setShared, window as win } from "herdr";
+import { panes, focused, theme, run, layout, exec, shared, setShared, window as win } from "herdr";
 
 /** A node of the shown layout, by id. */
 function find(node, id) {
@@ -27,6 +27,11 @@ const SEEN = "chat.seen";           // agents whose finished turn has been read 
 const WORKING = "chat.working";     // statusless agents mid-turn, read off their screen by that list
 const PR_MS = 60000;                // between asking GitHub about the branch's pull request
 const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
+const PROGRAMS = "chat.programs";  // terminal → program found running there, for one that reports nothing
+// The icon for an agent Herdr's program table does not name: by what Herdr calls it, or by the
+// program the spaces list found. Each is one of Herdr's own icons (icons/<name>.svg).
+const ICON_FOR = { "claude-code": "claude", claude: "claude", codex: "codex", amp: "amp", cursor: "cursor",
+  "cursor-agent": "cursor", pi: "pi", opencode: "opencode" };
 const AGENT_RUN = /^(claude|codex|aider|pi|goose|amp|cursor-agent)$/;
 // The bars above and below the conversation wear a flat grey of their own, with slate text on it,
 // rather than the theme's chrome: the conversation between them keeps the theme's own white.
@@ -37,11 +42,6 @@ const BAR = {
 const skin = () => ({ ...theme(), ...BAR });
 
 
-const folder = (cwd) => {
-  if (!cwd) return "";
-  const h = home();
-  return cwd === h ? "~" : cwd.startsWith(`${h}/`) ? `~${cwd.slice(h.length)}` : cwd;
-};
 const machineOf = (address) => (address && address.includes("/") ? address.slice(0, address.indexOf("/")) : null);
 
 export default class Header extends View {
@@ -150,6 +150,17 @@ export default class Header extends View {
       .child(svg(icon).size(15));
   }
 
+  /** The agent's own icon, before its name: Herdr's, from its program table, as the pane header
+   *  draws it; for a claude started by hand (whose process may not even be called claude), the
+   *  one for the program it turned out to be. */
+  icon(p, t) {
+    if (!this.isAgent(p)) return null;
+    const own = p.program?.icon;
+    if (own) return p.program.tint ? svg(own).size(15).flex_none().text_color(t.foreground) : image(own).w(15).h(15).flex_none();
+    const name = ICON_FOR[p.app ?? ""] ?? ICON_FOR[(shared(PROGRAMS) ?? {})[p.terminal] ?? ""];
+    return name ? svg(`icons/${name}.svg`).size(15).flex_none().text_color(t.foreground) : null;
+  }
+
   chip(t, id, label, tip, action, icon) {
     return div().id(id).flex_none().px(8).h(26).gap(6).flex().items_center().rounded(6)
       .border_1().border_color(t.input).bg(t.background)
@@ -179,8 +190,10 @@ export default class Header extends View {
         .when(done, (e2) => e2.child(div().size(7).rounded(4).bg(t.done)))))
       .when(p?.status === "blocked", (el) => el.child(div().flex_none().px(7).h(18).flex().items_center().rounded(5)
         .bg(`${t.blocked}26`).text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
+      .when(Boolean(this.icon(p, t)), (el) => el.child(this.icon(p, t)))
       .child(div().flex_none().max_w(320).truncate().font_medium().text_color(t.foreground).child(name))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(p?.cwd)))
+      // The folder is in the footer now; this keeps the buttons on the right.
+      .child(div().flex_1())
       .child(this.panelButton(t, "files", "Files", "mods/files/file.svg"))
       .child(this.panelButton(t, "changes", "Changes", "mods/changes/changes.svg"))
       .when(Boolean(this.pr), (el) => el.child(this.chip(t, "head-pr", `#${this.pr.number}`,

@@ -54,7 +54,7 @@ export default class WorkspaceChrome extends View {
       // so the search and the sidebar toggle stay where they were.
       .when(!collapsed, el => el.child(div().flex_1()))
       .when(!collapsed, el => el.child(this.button("tab-new", svg("mods/chrome-plain/plus.svg").size(15),
-        () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+        () => openOverlay({ mod: "new-menu-installed", kind: "popup", width: 250, height: 512 }))))
       // No sidebar toggle in the row: cmd-b hides the sidebar, and the rail it used to toggle
       // is still reached by dragging the sidebar's edge in.
       .when(!collapsed, el => el.child(this.button("search", svg("mods/chrome-plain/search.svg").size(15), () => run("mod.open", { name: "picker" }))));

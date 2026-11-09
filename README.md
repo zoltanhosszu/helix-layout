@@ -16,7 +16,10 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   the brand badge, Add machine or the sidebar toggle. It and the spaces list wear the sidebar's own
   dark palette, so the theme dresses only the rest of the window.
 - `mods/work-footer` — the line under the conversation: agent, model, permission mode, and a ring
-  for how much of the context window is spent, all read from the session log by the chat.
+  for how much of the context window is spent, all read from the session log by the chat. The
+  model and the mode open `mods/footer-pick`, which switches them in the agent itself (`/model`,
+  or Claude Code's Shift+Tab cycle, pressed all at once and checked once).
+- `mods/new-menu-installed` — Herdr's new menu (the + buttons), listing only installed agents.
 - `keys.json` — the key bindings, including `cmd-k` for the agent's suggested reply.
 
 The `.d.ts` and `jsconfig.json` files Herdr writes into every mod folder are left out; it puts them

@@ -525,7 +525,7 @@ export default class Spaces extends View {
         .child(div().flex_shrink(0).max_w(150).truncate().text_size(14)
           .text_color(quiet ? t.muted : t.foreground)
           .child(c.name))
-        .child(git ? this.gitTail(git, { tree: false, name: c.name, part: "branch" }, t) : div().flex_1());
+        .child(git ? this.gitTail(git, c.name, t) : div().flex_1());
     });
   }
 
@@ -540,7 +540,7 @@ export default class Spaces extends View {
       .tooltip("New tab")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
-        const open = () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512, at: "pointer" });
+        const open = () => openOverlay({ mod: "new-menu-installed", kind: "popup", width: 250, height: 512, at: "pointer" });
         if (w.active) return open();
         run("space.select", { id: w.id });
         cx.timer.after(80, open);
@@ -674,28 +674,27 @@ export default class Spaces extends View {
       const cell = collapsed ? railCell : (el) => el;
       // Air between the machines, and less of it between the spaces inside one. The first of each
       // takes none: the space belongs above the group, not inside it.
-      const top = collapsed || m === machineNames[0] ? (el) => el : (el) => el.mt(MACHINE_GAP);
+      const first = collapsed || m === machineNames[0];
       const spaced = (r, i) => (i === 0 || collapsed ? draw(r) : draw(r).mt(GROUP_GAP));
       // "+ New" — a new space on this machine — closes the machine's list, once it has loaded.
       const after = collapsed || !connected ? [] : [empty.mt(mine.length ? GROUP_GAP : 0)];
-      return [top(cell(head)), ...(folded ? [] : mine.length ? [...mine.map(spaced), ...after]
+      // Between machines, the same rule as under the sidebar's top row, edge to edge (out past the
+      // list's own padding), with the gap that used to stand there split around it.
+      const rule = div().h(1).flex_none().mx(-10).my(MACHINE_GAP / 2).bg(t.border);
+      // The first machine gets that same half gap above it, so a folded group sits evenly between
+      // the top row's rule and the one below it.
+      const lead = first && !collapsed ? (el) => el.mt(MACHINE_GAP / 2) : (el) => el;
+      return [...(first ? [] : [rule]), lead(cell(head)), ...(folded ? [] : mine.length ? [...mine.map(spaced), ...after]
         : loading(m) ? [loadingRow(m)] : collapsed ? [cell(empty)] : after)];
     });
   }
 
-  // After the name: a space says which repo it is in ("herdr"), even when its name already says
-  // as much, and each
-  // tab under it says the branch it is on ("spike \u21912 \u21931") — a tab is where the branch
-  // actually lives, since two tabs of one space can sit in different worktrees. A worktree row
-  // leaves the repo out: it is drawn under that repo's own row. A branch goes when the row's name
+  // After a tab's name, the branch it is on ("spike \u21912 \u21931") \u2014 a tab is where the branch
+  // lives, since two tabs of one space can sit in different worktrees. It goes when the tab's name
   // already says it, and master/main go: nearly every space is on one.
-  gitTail(g, { tree, name, part }, t) {
+  gitTail(g, name, t) {
     const raw = g.branch ?? "detached";
-    const same = (a) => a.toLowerCase() === name.toLowerCase();
-    const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
-    const repo = tree ? "" : g.name;
-    const where = part === "repo" ? repo : branch;
-    const counts = part === "branch";
+    const where = raw.toLowerCase() === name.toLowerCase() || raw === "master" || raw === "main" ? "" : raw;
     return h_flex()
       .flex_1()
       .min_w(0)
@@ -705,8 +704,8 @@ export default class Spaces extends View {
       .text_size(14)
       .text_color(t.dim)
       .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
-      .when(counts && g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
-      .when(counts && g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
+      .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
+      .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
   /** Looks for one space's favicon, copies it in, and remembers the answer ("" for none). */
@@ -807,7 +806,8 @@ export default class Spaces extends View {
           .when(!tree && Boolean(icon), el => el.child(h_flex().size(AVATAR).flex_none().rounded(5).overflow_hidden().child(image(icon).size(AVATAR).rounded(5))))
           .when(!tree && !icon, el => el.child(h_flex().size(AVATAR).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
           .child(div().flex_shrink(0).max_w(150).truncate().font_semibold().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, { tree, name: w.name, part: "repo" }, t) : div().flex_1())
+          // No folder after the name: the branch each tab is on says where it is.
+          .child(div().flex_1())
           .child(this.newButton(w, t)),
       );
   }

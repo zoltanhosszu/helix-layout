@@ -27,7 +27,7 @@ const STALE_MS = 120000;    // a log quiet this long is nobody's turn in progres
 // weight is gone: a tool result keeps its id and whether it failed, a tool call the few input
 // fields its one line shows, and nothing else travels.
 const READER = `
-import json, os, sys
+import json, os, re, sys
 from collections import deque
 path, mode, arg = sys.argv[1], sys.argv[2], int(sys.argv[3])
 FIELDS = ("description", "command", "file_path", "notebook_path", "pattern", "path", "url", "query")
@@ -78,7 +78,16 @@ def slim(e):
 meta = {}
 USED = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 
-def note(e):
+# "/model" answers in the log ("Set model to 'Opus 5.5 (default)'", "Kept model as …", quoted in backticks), long before
+# the next reply names the model: a switch shows in the footer as soon as it is made.
+MODEL_SET = re.compile(r"(?:Set|Kept) model (?:to|as) \\x60?(?:\\x1b\\[[0-9;]*m)?([^\\x60\\x1b(<\\n]+)")
+
+def note(e, raw):
+    if b"model to" in raw or b"model as" in raw:
+        # The last one on the line: an entry can carry several commands' answers.
+        found = MODEL_SET.findall(raw.decode("utf-8", "replace").encode().decode("unicode_escape", "replace"))
+        if found and found[-1].strip():
+            meta["model"] = found[-1].strip()
     t = e.get("type")
     if t == "permission-mode":
         meta["mode"] = e.get("permissionMode") or meta.get("mode")
@@ -119,13 +128,13 @@ with open(path, "rb") as f:
             continue
         if (b'"type":"user"' not in raw and b'"type":"assistant"' not in raw
                 and b'"turn_duration"' not in raw and b'"permission-mode"' not in raw
-                and b'compact_boundary' not in raw):
+                and b'compact_boundary' not in raw and b'model to' not in raw and b'model as' not in raw):
             continue
         try:
             e = json.loads(raw)
         except Exception:
             continue
-        if note(e):
+        if note(e, raw):
             continue
         line = slim(e)
         if line is None:

@@ -18,8 +18,8 @@ const MODE = "chat.mode";           // "chat" | "term": the half the person last
 const DRAFTS = "chat.drafts";       // what is typed and not sent, per agent, kept across restarts
 const SETTLE_MS = 1200;             // typing settles this long before a draft is written away
 const SERVER_MS = 60000;            // between asking a dev server whether it is still answering
-const SERVERS = "chat.servers";
-const META = "chat.meta";          // terminal → what the footer says: model, mode, tokens spent     // folder → its dev server, kept once seen and while it answers
+const SERVERS = "chat.servers";     // folder → its dev server, kept once seen and while it answers
+const META = "chat.meta";           // terminal → what the footer says: model, mode, tokens spent
 const PR_MS = 60000;                // between asking GitHub about the branch's pull request
 const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
 const HINT_MS = 2500;               // how often the agent's own prompt line is read
@@ -68,6 +68,20 @@ export function readAsk(lines, blocked) {
 const EDGE = /^\s*(?:[\u2500\u2501\u2550_]{8,}|[\u256d\u2570\u250c\u2514].*)\s*$/;
 const DASHED = /^\s*[\u254c\u254d\u2504\u2505\u2508\u2509-]{8,}\s*$/;
 const CONTEXT_LINES = 30;
+// The permission mode, from the line under the prompt box: "⏵⏵ auto mode on", "⏸ plan mode on",
+// "⏵⏵ accept edits on"; nothing there is the default. Null when the prompt box is not on screen (a
+// dialog over it), so that what the log says stands.
+export function screenMode(lines) {
+  const at = lines.map((l, i) => (l.startsWith(PROMPT) ? i : -1)).filter((i) => i >= 0).pop();
+  if (at === undefined || at < 0) return null;
+  const below = lines.slice(at + 1, at + 8).join("\n").toLowerCase();
+  if (/auto mode on/.test(below)) return "auto";
+  if (/plan mode on/.test(below)) return "plan";
+  if (/accept edits on/.test(below)) return "acceptEdits";
+  if (/bypass(?:ing)? permissions/.test(below)) return "bypassPermissions";
+  return "default";
+}
+
 // A long command shows its first lines until asked for all of it: a heredoc can run to hundreds.
 // A font by name: the generic "monospace" is not resolved here and falls back to the UI font.
 const MONO = "Menlo";
@@ -439,6 +453,7 @@ export default class Chat extends View {
       const r = await hc(["read", a.terminal, "--json"]);
       const lines = String(JSON.parse(r.stdout || "{}").text ?? "").split("\n");
       ask = readAsk(lines, a.status === "blocked");
+      this.liveMode = { addr: a.terminal, mode: screenMode(lines) };
       const at = lines.map((l, i) => (l.startsWith(PROMPT) ? i : -1)).filter((i) => i >= 0).pop();
       if (at >= 0) {
         const parts = [lines[at].slice(PROMPT.length)];
@@ -651,7 +666,9 @@ export default class Chat extends View {
    *  The chat is what opens an agent's log, so it is what knows; terminals that have gone take
    *  their entry with them. */
   publishMeta(a, log) {
-    const meta = log.meta ?? {};
+    // The mode as the screen shows it now, over the log's, which is only written once per prompt.
+    const screen = this.liveMode?.addr === a.terminal ? this.liveMode.mode : null;
+    const meta = { ...(log.meta ?? {}), ...(screen ? { mode: screen } : {}) };
     if (!Object.keys(meta).length) return;
     const all = shared(META) ?? {};
     // Only this agent's own entry is written, and only when it moved: another window's chat is
