@@ -35,17 +35,6 @@
                 "weight": 1
               },
               "min": 90
-            },
-            {
-              "id": "agents",
-              "type": "block",
-              "content": {
-                "mod": "agents"
-              },
-              "size": {
-                "weight": 1
-              },
-              "min": 90
             }
           ]
         },
@@ -68,7 +57,7 @@
       },
       "min": 44,
       "max": 480,
-      "background": "chrome",
+      "background": "#111729",
       "resizable": false
     },
     {
@@ -76,10 +65,10 @@
       "type": "column",
       "children": [
         {
-          "id": "tabs",
+          "id": "header",
           "type": "block",
           "content": {
-            "mod": "tabs-github"
+            "mod": "work-header"
           },
           "size": {
             "px": 42
@@ -101,18 +90,7 @@
                   "content": {
                     "mod": "chat"
                   },
-                  "background": "background",
-                  "border": {
-                    "width": 1,
-                    "color": "border"
-                  },
-                  "radius": 10,
-                  "focus": {
-                    "border": {
-                      "width": 1,
-                      "color": "accent"
-                    }
-                  }
+                  "background": "background"
                 },
                 {
                   "id": "main-term",
@@ -125,19 +103,10 @@
                           "mod": "pane-chat"
                         },
                         "reveal": "always",
-                        "height": 30,
+                        "height": 42,
                         "position": "top"
                       },
                       "background": "background",
-                      "border": {
-                        "width": 1,
-                        "color": "border"
-                      },
-                      "focus": {
-                        "width": 1,
-                        "color": "accent"
-                      },
-                      "radius": 10,
                       "gap": 8,
                       "lone": true
                     }
@@ -166,13 +135,6 @@
                       "content": {
                         "mod": "changes"
                       }
-                    },
-                    {
-                      "id": "github",
-                      "type": "block",
-                      "content": {
-                        "mod": "github"
-                      }
                     }
                   ],
                   "active": "files"
@@ -183,11 +145,12 @@
               },
               "min": 280,
               "max": 900,
-              "hidden": true
+              "hidden": true,
+              "padding": 8
             }
           ],
-          "padding": 8,
-          "gap": 8
+          "padding": 0,
+          "gap": 0
         },
         {
           "id": "status",

@@ -1,0 +1,183 @@
+// The window's header: what is shown in the work area, and the switch between its two halves.
+//
+// It carries what the conversation used to put above itself — the agent's name and folder, its
+// branch's pull request, a dev server it started, and Chat | Terminal — so the conversation starts
+// at its first message. The switch is the layout's stack (STACK/CHAT/TERM), as in the chat mod.
+
+import { View, div, svg } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { panes, focused, theme, run, layout, exec, home, shared, setShared, window as win } from "herdr";
+
+/** A node of the shown layout, by id. */
+function find(node, id) {
+  if (!node || typeof node !== "object") return null;
+  if (node.id === id) return node;
+  for (const c of node.children ?? []) {
+    const hit = find(c, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+const STACK = "main", CHAT = "main-chat", TERM = "main-term";
+const MODE = "chat.mode";           // the half the person last asked for, shared with the chat mod
+const SERVERS = "chat.servers";     // folder → its dev server, published by the chat mod
+const RUNNING = "chat.running";     // terminals running an agent, published by the spaces list
+const SEEN = "chat.seen";           // agents whose finished turn has been read in the chat, same source
+const PR_MS = 60000;                // between asking GitHub about the branch's pull request
+const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
+const AGENT_RUN = /^(claude|codex|aider|pi|goose|amp|cursor-agent)$/;
+
+const folder = (cwd) => {
+  if (!cwd) return "";
+  const h = home();
+  return cwd === h ? "~" : cwd.startsWith(`${h}/`) ? `~${cwd.slice(h.length)}` : cwd;
+};
+const machineOf = (address) => (address && address.includes("/") ? address.slice(0, address.indexOf("/")) : null);
+
+export default class Header extends View {
+  init(_props, cx) {
+    this.pr = null;
+    cx.timer.every(2000, (cx) => cx.spawn((cx) => this.checkPr(cx)));
+    cx.spawn((cx) => this.checkPr(cx));
+  }
+
+  /** The pane the header speaks for: the focused one, else the shown tab's first terminal. */
+  pane() {
+    const f = focused();
+    const all = panes();
+    return all.find((p) => p.pane === f?.pane) ?? all.find((p) => p.tab === f?.tab && p.terminal) ?? null;
+  }
+
+  /** Whether that pane runs an agent, and so has a conversation to switch to. */
+  isAgent(p) {
+    if (!p?.terminal) return false;
+    if (p.app || p.program?.agent) return true;
+    return (shared(RUNNING) ?? []).includes(p.terminal);
+  }
+
+  /** The pull request for the pane's branch, from the checkout itself. */
+  async checkPr(cx) {
+    const p = this.pane();
+    const key = `${p?.cwd ?? ""}|${p?.branch ?? ""}`;
+    if (!p?.cwd || !p?.branch) {
+      if (this.pr) { this.pr = null; cx.notify(); }
+      return;
+    }
+    if (key === this.prKey && Date.now() - (this.prAt ?? 0) < PR_MS) return;
+    this.prKey = key;
+    this.prAt = Date.now();
+    let pr = null;
+    try {
+      const r = await exec("gh", ["pr", "view", "--json", "url,number,title,state,isDraft"],
+        { cwd: p.cwd, on: machineOf(p.terminal) });
+      const d = r.code === 0 ? JSON.parse(r.stdout || "{}") : {};
+      if (d.url) {
+        pr = { url: d.url, number: d.number, title: d.title ?? "",
+               state: d.isDraft ? "DRAFT" : String(d.state ?? "").toUpperCase() };
+      }
+    } catch { /* no gh, no GitHub remote, or no pull request for this branch */ }
+    if (JSON.stringify(pr) !== JSON.stringify(this.pr)) { this.pr = pr; cx.notify(); }
+  }
+
+  openUrl(url) {
+    const platform = win()?.platform ?? "macos";
+    const argv = platform === "macos" ? ["open", [url]]
+      : platform === "windows" ? ["cmd", ["/c", "start", "", url]]
+        : ["xdg-open", [url]];
+    exec(argv[0], argv[1]).catch(() => {});
+  }
+
+  /** Which half the stack shows, or null when this layout has no such stack. */
+  stackChild() {
+    let stack = null;
+    const walk = (n) => {
+      if (!n || typeof n !== "object") return;
+      if (n.type === "stack" && (n.children ?? []).some((c) => c?.content?.mod === "chat")) stack = n;
+      for (const c of n.children ?? []) walk(c);
+    };
+    walk(layout());
+    return stack ? (stack.active ?? stack.children?.[0]?.id) : null;
+  }
+
+  pick(child) {
+    if (this.stackChild() === child) return;
+    setShared(MODE, child === CHAT ? "chat" : "term");
+    run("layout.select", { stack: STACK, child });
+    const p = this.pane();
+    if (child === TERM && p) run("pane.focus", { pane: p.pane });
+  }
+
+  segmented(t) {
+    const on = this.stackChild() === CHAT;
+    const seg = (id, label, active, child) => div().id(id).px(8).h(22).flex().items_center().rounded(5)
+      .text_size(12).font_medium()
+      .bg(active ? t.background : "#00000000").text_color(active ? t.foreground : t.dim)
+      .when(!active, (el) => el.hover((s) => s.text_color(t.foreground)))
+      .on_click(() => this.pick(child))
+      .child(label);
+    // The same outline the chips beside it wear. The track's inset drops to 1px so the control
+    // still measures 26 with the border on it, matching their height.
+    return h_flex().flex_none().p(1).gap(2).rounded(7).bg(t.raised)
+      .border_1().border_color(t.input)
+      .child(seg("head-chat", "Chat", on, CHAT))
+      .child(seg("head-term", "Terminal", !on, TERM));
+  }
+
+  /** A side panel's button: the icon alone, with its name on hover. One panel is shown at a time,
+   *  and pressing the one already shown puts it away. */
+  panelButton(t, id, label, icon) {
+    const root = layout();
+    const panel = find(root, "panel"), body = find(root, "panel-body");
+    const on = Boolean(panel) && !panel.hidden && (body?.active ?? body?.children?.[0]?.id) === id;
+    return h_flex().id(`panel-${id}`).size(26).flex_none().items_center().justify_center().rounded(6)
+      .bg(on ? t.selected : "#00000000").text_color(on ? t.foreground : t.muted)
+      .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(label)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click(() => {
+        if (on) run("layout.hide", { id: "panel" });
+        else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
+      })
+      .child(svg(icon).size(15));
+  }
+
+  chip(t, id, label, tip, action, icon) {
+    return div().id(id).flex_none().px(8).h(26).gap(6).flex().items_center().rounded(6)
+      .border_1().border_color(t.input).bg(t.background)
+      .text_size(12).text_color(t.muted).cursor_pointer()
+      .hover((st) => st.text_color(t.foreground).border_color(t.accent))
+      .tooltip(tip)
+      .on_click(action)
+      .when(Boolean(icon), (el) => el.child(icon))
+      .child(label);
+  }
+
+  render() {
+    const t = theme();
+    const p = this.pane();
+    const name = (p && ((p.program?.agent && p.program.name) || p.title)) || "Herdr";
+    const server = (shared(SERVERS) ?? {})[p?.cwd ?? ""] ?? null;
+    const working = p?.status === "working";
+    // Herdr clears a "done" when the agent's terminal comes on screen; reading the same turn in
+    // the chat counts too, and the spaces list keeps that tally (see its lookSeen).
+    const done = p?.status === "done" && !(shared(SEEN) ?? []).includes(p.terminal);
+    return h_flex().id("work-header").size_full().pl(14).pr(10).gap(8).items_center()
+      .bg(t.chrome).border_b(1).border_color(t.border).text_size(12.8)
+      // A slot of its own, so the name does not shift as the status comes and goes.
+      .when(working || done, (el) => el.child(h_flex().w(14).flex_none().items_center().justify_center()
+        .when(working, (e2) => e2.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
+        .when(done, (e2) => e2.child(div().size(7).rounded(4).bg(t.done)))))
+      .when(p?.status === "blocked", (el) => el.child(div().flex_none().px(7).h(18).flex().items_center().rounded(5)
+        .bg(`${t.blocked}26`).text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
+      .child(div().flex_none().max_w(320).truncate().font_medium().text_color(t.foreground).child(name))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(p?.cwd)))
+      .child(this.panelButton(t, "files", "Files", "mods/files/file.svg"))
+      .child(this.panelButton(t, "changes", "Changes", "mods/changes/changes.svg"))
+      .when(Boolean(this.pr), (el) => el.child(this.chip(t, "head-pr", `#${this.pr.number}`,
+        this.pr.title || this.pr.url, () => this.openUrl(this.pr.url),
+        svg("mods/work-header/pr.svg").size(13).text_color(t[PR_TINT[this.pr.state] ?? "muted"] ?? t.muted))))
+      .when(Boolean(server), (el) => el.child(this.chip(t, "head-server", "Open server", server,
+        () => this.openUrl(server))))
+      .when(this.isAgent(p), (el) => el.child(this.segmented(t)));
+  }
+}

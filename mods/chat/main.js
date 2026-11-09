@@ -10,14 +10,17 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand, notify, window as win } from "herdr";
-import { Log, findPrs, findServer, machineOf } from "./log.js";
+import { Log, findServer, machineOf } from "./log.js";
 import { column, rowHeight, rowView, scale, body, SCREEN } from "./ui.js";
 
 const STACK = "main", CHAT = "main-chat", TERM = "main-term";
 const MODE = "chat.mode";           // "chat" | "term": the half the person last asked for
 const DRAFTS = "chat.drafts";       // what is typed and not sent, per agent, kept across restarts
-const PRS = "github.prs";           // what the GitHub panel draws: this conversation's pull requests
 const SETTLE_MS = 1200;             // typing settles this long before a draft is written away
+const SERVER_MS = 60000;            // between asking a dev server whether it is still answering
+const SERVERS = "chat.servers";     // folder → its dev server, kept once seen and while it answers
+const PR_MS = 60000;                // between asking GitHub about the branch's pull request
+const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
 const HINT_MS = 2500;               // how often the agent's own prompt line is read
 // Claude Code's prompt marker. What it has typed or suggested follows a non-breaking space; a
 // message already sent is echoed in the scrollback after an ordinary one, which is how the live
@@ -56,10 +59,12 @@ export function readAsk(lines, blocked) {
 
 // What the prompt shows when it holds nothing of its own.
 const NOT_A_HINT = [/^press up to edit/i, /^try "/i, /^ask /i, /^\/ for commands/i];
-const RESTORES = 3;                 // how often to put the chat back before leaving the stack alone
+const RESTORES = 8;                 // how often to put the chat back before leaving the stack alone
 const POLL_MS = 1500;    // while the chat is the shown half
 const IDLE_MS = 15000;   // while the terminal is
-const MODE_MS = 500;     // how often the shown half is checked (no redraw unless it acts)
+const MODE_MS = 120;     // how often the shown half is checked (no redraw unless it acts): the app
+                         // reveals the focused terminal again within a frame or two of the switch,
+                         // so the keyboard has to be taken quickly or the two visibly fight
 const FOREGROUND_MS = 10000;  // how long "this terminal is running claude" is taken on trust
 
 // Shown with a spinner while the agent works, in place of the reply it is writing.
@@ -89,7 +94,6 @@ export default class Chat extends View {
   init(_props, cx) {
     this.logs = new Map();     // terminal address → Log
     this.fg = new Map();       // terminal address → { at, claude }: what it is running, asked of hc
-    this.repos = new Map();    // terminal|folder → its GitHub repository, or null
     this.open = new Set();     // rows unfolded by a click
     this.width = 900;
     this.follow = true;        // stay at the newest message
@@ -246,6 +250,16 @@ export default class Chat extends View {
     if (on === null) return;
     if (on === CHAT) {
       this.restores = 0;
+      // A tab with no agent has no conversation to show, so it shows its terminal. The half asked
+      // for is not forgotten: coming back to an agent brings the chat back with it.
+      const a = this.agent();
+      if (!a) {
+        const term = panes().find((p) => p.tab === this.tab() && p.terminal);
+        run("layout.select", { stack: STACK, child: TERM });
+        if (term) run("pane.focus", { pane: term.pane });
+        this.held = false;
+        return;
+      }
       if (!this.held) { this.held = true; this.input.focus(); }
       // Showing or hiding a side panel moves the keyboard off the box, and nothing would put it
       // back until the half was toggled.
@@ -278,9 +292,7 @@ export default class Chat extends View {
       const log = this.log(a);
       const changed = await log.pull();
       this.settle(log);
-      await this.publishPrs(a, log);
-      const server = findServer(log.rows);
-      if (server !== this.server) { this.server = server; cx.notify(); }
+      await this.checkServer(findServer(log.rows), a, cx);
       if (changed) {
         if (this.follow) this.toNewest(log);
         cx.notify();
@@ -462,10 +474,8 @@ export default class Chat extends View {
     const addr = a.terminal;
     this.lastEnd = null;
     const log = this.logs.get(addr);
-    const repo = this.repos.get(`${addr}|${a.cwd}`) ?? null;
-    this.prsKey = null;
-    setShared(PRS, { addr, cwd: a.cwd, machine: machineOf(addr),
-      items: log ? findPrs(log.rows, repo) : [] });
+    this.pr = null;        // the branch's pull request belongs to the agent being left behind
+    this.prKey = null;
     this.toNewest(log);
     // And again as the frames come: the handle only reaches a list that is on screen, and that
     // list is drawn after this, with rows that may still be on their way.
@@ -544,6 +554,39 @@ export default class Chat extends View {
     }
   }
 
+  /** A server is offered only while something answers at it: a worktree's server is stopped when
+   *  the work is done, and the conversation that started it still names the address. Asked from
+   *  here, which is where the browser would open it. */
+  async checkServer(found, a, cx) {
+    const key = a?.cwd ?? "";
+    const seen = shared(SERVERS) ?? {};
+    // Remembered per folder: the command that started it scrolls out of the window long before the
+    // server stops, and the conversation should not lose the link because of that.
+    const url = found ?? (key ? seen[key] : null) ?? null;
+    if (url !== this.found) { this.found = url; this.serverAt = 0; }
+    if (!url) {
+      if (this.server) { this.server = null; cx.notify(); }
+      return;
+    }
+    if (Date.now() - (this.serverAt ?? 0) < SERVER_MS) return;
+    this.serverAt = Date.now();
+    let live = false;
+    try {
+      const r = await exec("curl", ["-sk", "-o", "/dev/null", "-m", "4", "-w", "%{http_code}", url]);
+      live = r.code === 0 && !/^0+$/.test(String(r.stdout ?? "").trim());
+    } catch { /* no curl, or nothing listening */ }
+    if (key) {
+      if (live && seen[key] !== url) setShared(SERVERS, { ...seen, [key]: url });
+      else if (!live && seen[key] === url) {
+        const rest = { ...seen };
+        delete rest[key];
+        setShared(SERVERS, rest);          // stopped: stop offering it, here and next time
+      }
+    }
+    const next = live ? url : null;
+    if (next !== this.server) { this.server = next; cx.notify(); }
+  }
+
   /** Opens a link in the browser here, whichever machine the agent is on. */
   openUrl(url) {
     const platform = win()?.platform ?? "macos";
@@ -551,32 +594,6 @@ export default class Chat extends View {
       : platform === "windows" ? ["cmd", ["/c", "start", "", url]]
         : ["xdg-open", [url]];
     exec(argv[0], argv[1]).catch(() => {});
-  }
-
-  /** The agent's own repository, for resolving a bare #number. One per agent: a number read in
-   *  one conversation must never be resolved against the repository of another. */
-  async repoOf(a) {
-    const key = `${a.terminal}|${a.cwd}`;
-    if (this.repos.has(key)) return this.repos.get(key);
-    this.repos.set(key, null);
-    let repo = null;
-    try {
-      const r = await exec("git", ["remote", "get-url", "origin"], { cwd: a.cwd, on: machineOf(a.terminal) });
-      const m = /github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\s*$/.exec(r.stdout ?? "");
-      if (m) repo = { owner: m[1], name: m[2] };
-    } catch { /* not a checkout, or no origin */ }
-    this.repos.set(key, repo);
-    return repo;
-  }
-
-  /** The GitHub panel has no log of its own, so this conversation's pull requests are published
-   *  for it. Written only when the list actually changes: shared state redraws every mod. */
-  async publishPrs(a, log) {
-    const items = findPrs(log.rows, await this.repoOf(a));
-    const key = `${a.terminal}|${items.map((i) => i.key).join(",")}`;
-    if (key === this.prsKey) return;
-    this.prsKey = key;
-    setShared(PRS, { addr: a.terminal, cwd: a.cwd, machine: machineOf(a.terminal), items });
   }
 
   /** The message shown the moment it was sent stands in for the log's own row. It goes as soon
@@ -600,17 +617,29 @@ export default class Chat extends View {
     this.files = files;
   }
 
+  /** Right-click copies a whole message. A mod cannot read a text selection — there is no API for
+   *  it and the text view takes no keyboard — so this is the copy that is always available. */
+  copyRow(key, cx, rows) {
+    const row = rows.find((r) => r.id === key);
+    const text = row?.k === "tools" ? (row.calls ?? []).map((c) => `${c.name} ${c.title ?? ""}`.trim()).join("\n") : row?.text;
+    if (text) this.toClipboard(String(text), cx);
+  }
+
   /** A click on a code block copies it; on anything else it opens or folds that row. */
   hit(key, cx, rows) {
     const row = rows.find((r) => r.id === key);
     if (row?.k !== "code") { this.toggle(key, cx); return; }
+    this.toClipboard(String(row.text), cx);
+  }
+
+  toClipboard(text, cx) {
     cx.spawn(async () => {
       const platform = win()?.platform ?? "macos";
       const tool = platform === "macos" ? "pbcopy" : platform === "windows" ? "clip" : "xclip -selection clipboard";
       try {
-        const r = await exec("sh", ["-c", `printf %s '${String(row.text).replace(/'/g, "'\\''")}' | ${tool}`]);
+        const r = await exec("sh", ["-c", `printf %s '${text.replace(/'/g, "'\\''")}' | ${tool}`]);
         notify(r.code === 0
-          ? { title: "Copied", body: String(row.text).split("\n")[0].slice(0, 60), timeout: 1500 }
+          ? { title: "Copied", body: text.split("\n")[0].slice(0, 60), timeout: 1500 }
           : { title: "Could not copy", body: (r.stderr ?? "").trim().slice(0, 80), level: "error" });
       } catch (e) {
         notify({ title: "Could not copy", body: String(e?.message ?? e).slice(0, 80), level: "error" });
@@ -632,11 +661,12 @@ export default class Chat extends View {
     run("layout.select", { stack: STACK, child });
     const a = this.agent();
     if (child === TERM && a) run("pane.focus", { pane: a.pane });
+    else if (child === CHAT) { this.held = true; this.input.focus(); }
   }
 
   segmented(t) {
-    const seg = (id, label, on, child) => div().id(id).px(9).h(20).flex().items_center().rounded(5)
-      .text_size(11).font_medium()
+    const seg = (id, label, on, child) => div().id(id).px(8).h(22).flex().items_center().rounded(5)
+      .text_size(12).font_medium()
       .bg(on ? t.background : "#00000000").text_color(on ? t.foreground : t.dim)
       .when(!on, (el) => el.hover((s) => s.text_color(t.foreground)))
       .on_click(() => this.pick(child))
@@ -644,27 +674,6 @@ export default class Chat extends View {
     return h_flex().flex_none().p(2).gap(2).rounded(7).bg(t.raised)
       .child(seg("seg-chat", "Chat", true, CHAT))
       .child(seg("seg-term", "Terminal", false, TERM));
-  }
-
-  head(t, a) {
-    const name = (a && ((a.program?.agent && a.program.name) || a.title)) || "Chat";
-    return h_flex().id("chat-head").w_full().h(30).pl(10).pr(2.5).gap(8).items_center().flex_none()
-      .bg(t.background).border_b(1).border_color(t.border).text_size(12)
-      .child(div().flex_none().max_w(260).truncate().font_medium().text_color(t.foreground).child(name))
-      .child(div().flex_1().truncate().text_color(t.dim).child(folder(a?.cwd)))
-      .when(a?.status === "working", (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-      .when(a?.status === "blocked", (el) => el.child(div().flex_none().px(7).h(18).flex().items_center().rounded(5)
-        .bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
-      .when(a?.status === "done", (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      // A dev server this conversation started, one click away.
-      .when(Boolean(this.server), (el) => el.child(div().id("chat-server").flex_none().px(9).h(20)
-        .flex().items_center().rounded(6).border_1().border_color(t.input).bg(t.background)
-        .text_size(11).font_medium().text_color(t.muted).cursor_pointer()
-        .hover((st) => st.text_color(t.foreground).border_color(t.accent))
-        .tooltip(this.server)
-        .on_click((_e, cx) => { cx.stop_propagation(); this.openUrl(this.server); })
-        .child("Open server")))
-      .when(!this.asPane(), (el) => el.child(this.segmented(t)));
   }
 
   middle(t, text, hint) {
@@ -694,7 +703,8 @@ export default class Chat extends View {
         const out = [];
         for (let i = range.start; i < range.end; i++) out.push(rowView(rows[i], t, w, this.open.has(rows[i].id)));
         return out;
-      }).track_scroll(this.scroll).on_item_click((key, cx) => this.hit(key, cx, rows)))
+      }).track_scroll(this.scroll).on_item_click((key, cx) => this.hit(key, cx, rows))
+        .on_item_secondary_click((key, _e, cx) => this.copyRow(key, cx, rows)))
       .child(Scrollbar.vertical(id).absolute().inset_0());
   }
 
@@ -734,6 +744,9 @@ export default class Chat extends View {
         .on_click((_e, cx) => { this.files = this.files.filter((x) => x !== f); cx.notify(); })
         .child(image(f.src).size(44))));
     return v_flex().id("chat-composer").w_full().flex_none().px(SCREEN.body).pt(2).pb(12).gap(5).items_center()
+      // Clicking anywhere around the box takes the keyboard; clicking a message no longer does,
+      // so a selection in the conversation is left alone.
+      .on_click(() => this.input.focus())
       // What the agent is waiting on, answered by its number exactly as in the terminal.
       .when(Boolean(ask), (el) => el.child(v_flex().w_full().max_w(column(this.width)).gap(8).px(12).py(10)
         .rounded(14).bg(t.canvas).border_1().border_color(t.accent + "55")
@@ -762,11 +775,11 @@ export default class Chat extends View {
     const a = this.agent();
     const root = v_flex().id("chat-root").size_full().overflow_hidden()
       .text_color(t.foreground).rounded(PANE.radius)
-      .on_click(() => this.input.focus())
+
       .on_size_change((size, cx) => {
         if (Math.abs((size?.width ?? 0) - this.width) > 1) { this.width = size.width; cx.notify(); }
       })
-      .child(this.head(t, a));
+      ;
     if (!a) return root.child(this.middle(t, "No agent in this tab.",
       this.bootErr ?? "Start one in the terminal, or switch this tab to Terminal."));
     if (a.app && a.app !== "claude-code") {

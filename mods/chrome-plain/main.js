@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, props, window, shared, setShared, updates, layout } from "herdr";
+import { theme, run, props, window, updates, layout, openOverlay } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -13,31 +13,35 @@ function find(node, id) {
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+// The sidebar wears a palette of its own: the deep navy of the reference, rather than whatever
+// chrome the app's theme gives the rest of the window. Only the names the sidebar paints with are
+// replaced \u2014 a status colour (working, blocked, done) still comes from the theme, so an agent
+// means the same thing on both sides of the window.
+const SIDE = {
+  chrome: "#111729", background: "#111729", surface: "#161d31", raised: "#1a2234",
+  popover: "#161d31", hover: "#1a2234", selected: "#20293a",
+  border: "#1e2639", input: "#2a3349",
+  foreground: "#edf2f7", muted: "#9ca2b5", dim: "#6d7385",
+  idle: "#6d7385", unknown: "#4a5468",
+};
+const skin = () => ({ ...theme(), ...SIDE });
 
-// To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
-function toggleSidebar() {
-  const width = find(layout(), "sidebar")?.size?.px;
-  if (!narrow()) setShared("sidebar.width", width);
-  // Mods edited before the rail went by width still read the flag.
-  setShared("sidebar.collapsed", !narrow());
-  run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
-}
 
 export default class WorkspaceChrome extends View {
   button(id, label, action) {
-    const t = theme();
+    const t = skin();
     return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(label);
   }
   render() {
-    const t = theme();
+    const t = skin();
     const collapsed = narrow();
     if (props()?.footer) {
       const row = (id, icon, label, dim, action) => h_flex().id(id).h(28).px(8).gap(9).items_center().rounded(8)
         .text_color(dim ? t.dim : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
         .on_click(action).child(svg(`mods/chrome-plain/${icon}.svg`).size(14))
         .when(!collapsed, el => el.child(label));
-      return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(8).pt(4).pb(8).text_size(13)
+      return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(8).pt(4).pb(8).text_size(14)
         .child(row("settings", "settings", "Settings", false, () => run("app.settings"))
           .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent))));
       // Add machine is left out; the machines list in Settings adds one too.
@@ -47,8 +51,10 @@ export default class WorkspaceChrome extends View {
       // No badge in the corner: the space this row gives the brand is given to the row instead,
       // so the search and the sidebar toggle stay where they were.
       .when(!collapsed, el => el.child(div().flex_1()))
-      .when(!collapsed, el => el.child(this.button("search", svg("mods/chrome-plain/search.svg").size(15), () => run("mod.open", { name: "picker" }))))
-      // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
-      .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", svg("mods/chrome-plain/sidebar.svg").size(15), toggleSidebar)));
+      .when(!collapsed, el => el.child(this.button("tab-new", svg("mods/chrome-plain/plus.svg").size(15),
+        () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
+      // No sidebar toggle in the row: cmd-b hides the sidebar, and the rail it used to toggle
+      // is still reached by dragging the sidebar's edge in.
+      .when(!collapsed, el => el.child(this.button("search", svg("mods/chrome-plain/search.svg").size(15), () => run("mod.open", { name: "picker" }))));
   }
 }

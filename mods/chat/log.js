@@ -35,6 +35,11 @@ def slim(e):
     # Written when a response ends, and never between tool calls: that is the agent going idle.
     if e.get("type") == "system" and e.get("subtype") == "turn_duration":
         return json.dumps({"type": "system", "subtype": "turn_duration"}, separators=(",", ":"))
+    # A compaction summary is written as a message of the person's own, but it is the model
+    # recapping itself when the context ran out — not something anybody said. Claude Code flags it
+    # twice (isCompactSummary, isVisibleInTranscriptOnly) and both only ever mean this.
+    if e.get("isCompactSummary") or e.get("isVisibleInTranscriptOnly"):
+        return None
     if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
         return None
     m = e.get("message") or {}
@@ -187,42 +192,36 @@ export function toolTitle(name, input) {
   }
 }
 
-// Pull requests a conversation names: a full link, or a #number, which belongs to the agent's own
-// repository. A number inside a word (a colour, a heading anchor) is not one, so one has to start
-// the text or follow a space or a bracket.
-const PR_URL = /https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)/g;
-const PR_NUM = /(?:^|[\s(\[])#(\d{1,7})\b/g;
-
-export function findPrs(rows, repo) {
-  const out = new Map();
-  const add = (owner, name, number) => {
-    const key = `${owner}/${name}#${number}`;
-    if (!out.has(key)) {
-      out.set(key, { key, repo: `${owner}/${name}`, number: Number(number),
-        url: `https://github.com/${owner}/${name}/pull/${number}` });
-    }
-  };
-  for (const r of rows) {
-    const text = r.k === "tools" ? (r.calls ?? []).map((c) => c.title ?? "").join(" ") : (r.text ?? "");
-    if (!text) continue;
-    for (const m of text.matchAll(PR_URL)) add(m[1], m[2].replace(/\.git$/, ""), m[3]);
-    if (repo) for (const m of text.matchAll(PR_NUM)) add(repo.owner, repo.name, m[1]);
-  }
-  return [...out.values()];
-}
-
 // A dev server the conversation handed back: Tailscale serves it, so its host carries .ts.net and
 // its port is the one bin/dev picked. The newest mention wins, and within that message a link with
 // a path (a login link) beats the bare origin — it is the one worth opening.
 const SERVER = /https:\/\/[A-Za-z0-9._-]+\.ts\.net:\d{2,5}(?:\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]*)?/g;
+// The command that serves one, at a command position: the start of the line, or after ; && || ( .
+const RAN_SERVER = /(?:^|[\n;&|(]\s*)[^\s;&|]*\b(?:dev-server|bin\/dev)(?=\s|$)/;
+
+// The server itself, not a way in: the host and port, plus the account segment when the link
+// carries one (`/181900405/`), with the sign-in path and any query dropped.
+function trimServer(url) {
+  const m = /^(https:\/\/[^/?#]+)(?:\/(\d+))?/.exec(url);
+  return m ? `${m[1]}/${m[2] ? `${m[2]}/` : ""}` : url;
+}
 
 export function findServer(rows) {
+  // A URL alone is not a server: a conversation that merely talks about one — this feature being
+  // built, say — names the same address. What makes it one is this conversation having *run* the
+  // thing that serves it, so the script has to sit where a command goes, not be an argument to
+  // `grep` or `head` reading it.
+  const started = rows.some((r) => r.k === "tools"
+    && (r.calls ?? []).some((c) => RAN_SERVER.test(c.cmd ?? "")));
+  if (!started) return null;
   for (let i = rows.length - 1; i >= 0; i--) {
     const r = rows[i];
     const text = r.k === "tools" ? (r.calls ?? []).map((c) => c.title ?? "").join(" ") : (r.text ?? "");
     const found = [...String(text).matchAll(SERVER)].map((m) => m[0].replace(/[.,)\]]+$/, ""));
     if (!found.length) continue;
-    return found.find((u) => /\.ts\.net:\d+\/.+/.test(u)) ?? found[0];
+    // A link with a path is preferred because that is where the account segment is; what comes
+    // after it is trimmed away.
+    return trimServer(found.find((u) => /\.ts\.net:\d+\/.+/.test(u)) ?? found[0]);
   }
   return null;
 }
@@ -301,7 +300,7 @@ export class Log {
     let e;
     try { e = JSON.parse(line); } catch { return; }
     // Sub-agents keep their own conversation; this view is the one the person is in.
-    if (e.isSidechain || e.isMeta) return;
+    if (e.isSidechain || e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly) return;
     if (e.type === "system") {       // the turn ended: nothing more is coming until someone asks
       this.ended = true;
       this.closeGroup();
@@ -334,7 +333,8 @@ export class Log {
       } else if (b.type === "thinking" && String(b.thinking ?? "").trim()) {
         this.push({ id: `${e.uuid}-k`, k: "think", text: b.thinking });
       } else if (b.type === "tool_use") {
-        const call = { id: b.id, name: b.name, title: toolTitle(b.name, b.input), state: "running" };
+        const call = { id: b.id, name: b.name, title: toolTitle(b.name, b.input), state: "running",
+          cmd: String((b.input ?? {}).command ?? "") };
         this.openGroup(e.uuid).calls.push(call);
         this.calls.set(b.id, call);
         this.changed = true;

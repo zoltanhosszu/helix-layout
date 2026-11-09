@@ -2,14 +2,17 @@
 
 A Herdr layout: every agent tab is a chat you read and reply in, with the terminal one click away.
 
-- `layouts/Helix.json` — the window: sidebar, tab bar, the Chat/Terminal stack, the side panels.
+- `layouts/Helix.json` — the window: sidebar, header, the Chat/Terminal stack, the side panels.
+  There is no tab bar: every tab is a row in the sidebar, and the two halves fill the work area.
 - `mods/chat` — the conversation, read from Claude Code's own session log, with the reply box.
-- `mods/github` — the Pull requests panel: the PRs a conversation names.
-- `mods/pane-chat` — the pane header (a clone of Herdr's `pane`) carrying the Chat | Terminal switch.
-- `mods/tabs-github` — the tab bar (a clone of Herdr's `tabs`) with the Pull requests button.
-- `mods/spaces-favicon` — the spaces list (a clone of Herdr's `spaces`) showing each web app's favicon.
+- `mods/work-header` — the window header: the agent's status, name and folder, Files and Changes,
+  the branch's pull request, a dev server it started, and the Chat | Terminal switch.
+- `mods/pane-chat` — the pane header (a clone of Herdr's `pane`), for the Terminal half's splits.
+- `mods/spaces-favicon` — the spaces list (a clone of Herdr's `spaces`): each web app's favicon, the
+  tabs under their space with the branch each one is on, and a "done" read in the chat counted as seen.
 - `mods/chrome-plain` — the sidebar's top and footer (a clone of Herdr's `workspace-chrome`), without
-  the brand badge and without Add machine.
+  the brand badge, Add machine or the sidebar toggle. It and the spaces list wear the sidebar's own
+  dark palette, so the theme dresses only the rest of the window.
 - `mods/status-plain` — the bottom bar (a clone of Herdr's `workspace-status`), without the agent count.
 - `keys.json` — the key bindings, including `cmd-k` for the agent's suggested reply.
 

@@ -4,16 +4,14 @@
 // the terminal's title, the folder, and the agent's status; buttons split, zoom and close
 // this pane. Props from the app: { pane, terminal }. Click: focus the pane.
 //
-// Cloned from Herdr's `pane`, with one thing added: the Chat | Terminal control an agent pane
-// carries, the other half of the one in the `chat` mod's header. Both are a `layout.select` on
-// the stack the layout wraps around this block and the chat.
-
+// Cloned from Herdr's `pane`: the only differences are that its buttons come before whatever
+// follows them, and the padding matches the window's header. The Chat | Terminal switch that used
+// to live here is in the `work-header` mod now.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, setShared, nextCommand } from "herdr";
+import { panes, props, run, theme, home } from "herdr";
 
-const STACK = "main", CHAT = "main-chat", TERM = "main-term";
-const MODE = "chat.mode";   // the chat mod reads this to know which half was asked for
+
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -29,20 +27,6 @@ function folder(cwd) {
 export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
-    // A command reaches shown copies only, and this header is what shows while the terminal does:
-    // "pane-chat:toggle" (or :chat) is the way back, as "chat:toggle" is the way out.
-    cx.spawn(async () => {
-      for (;;) {
-        const c = await nextCommand();
-        if (c === "toggle" || c === "chat") this.go(CHAT);
-        else if (c === "terminal") this.go(TERM);
-      }
-    });
-  }
-
-  go(child) {
-    setShared(MODE, child === CHAT ? "chat" : "term");
-    run("layout.select", { stack: STACK, child });
   }
 
   me() {
@@ -63,22 +47,6 @@ export default class Pane extends View {
       .child(svg(`mods/pane-chat/${icon}.svg`).size(14));
   }
 
-  // The same control as the chat's header, with Terminal as the shown half.
-  segmented(t) {
-    const seg = (id, label, on, child) => div().id(id).px(9).h(20).flex().items_center().rounded(5)
-      .text_size(11).font_medium()
-      .bg(on ? t.background : "#00000000").text_color(on ? t.foreground : t.dim)
-      .when(!on, (el) => el.hover((s) => s.text_color(t.foreground)))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        if (!on) this.go(child);
-      })
-      .child(label);
-    return h_flex().flex_none().p(2).gap(2).rounded(7).bg(t.raised)
-      .child(seg("pseg-chat", "Chat", false, CHAT))
-      .child(seg("pseg-term", "Terminal", true, TERM));
-  }
-
   render(cx) {
     const t = theme();
     const p = this.me();
@@ -91,13 +59,13 @@ export default class Pane extends View {
       .id(`pane-head-${pane}`)
       .size_full()
       .pl(10)
-      .pr(2.5)
+      .pr(8)
       .gap(8)
       .items_center()
       .bg(t.background)
       .border_b(1)
       .border_color(t.border)
-      .text_size(12)
+      .text_size(12.8)
       .on_hover((hovered, cx) => { this.hovered = hovered; cx.notify(); })
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(pic), (el) => el.child(pic))
@@ -113,6 +81,7 @@ export default class Pane extends View {
         .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
         .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
         .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })))
-      .child(this.segmented(t));
+      // Only a terminal running an agent has a conversation to switch to.
+      ;
   }
 }

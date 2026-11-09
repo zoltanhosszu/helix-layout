@@ -211,7 +211,7 @@ function userBubble(t, row, width) {
     .max_w(Math.floor(width * USER_W))
     .px(PAD_X / 2).py(PAD_Y / 2).rounded(16)
     .bg(t.accent + "20").text_color(t.foreground)
-    .child(TextView.markdown(`md-${row.id}`, row.text || "").text_size(BODY))
+    .child(TextView.markdown(`md-${row.id}`, row.text || "").text_size(BODY).selectable(true))
     .when(Boolean(row.images), (el) => el.child(div().pt(4).text_size(SMALL).text_color(t.dim)
       .child(row.images === 1 ? "1 image" : `${row.images} images`)));
 }
@@ -255,10 +255,10 @@ export function rowView(row, t, width, open) {
   switch (row.k) {
     case "user": return lane(width, userBubble(t, row, width), true, GAP);
     case "assistant": return lane(width, v_flex().w_full().text_color(t.foreground)
-      .child(TextView.markdown(`md-${row.id}`, row.text || "").text_size(BODY)));
+      .child(TextView.markdown(`md-${row.id}`, row.text || "").text_size(BODY).selectable(true)));
     // A row of its own, which is what makes a click on it copy it (main.js).
     case "code": return lane(width, v_flex().w_full().text_color(t.foreground)
-      .child(TextView.markdown(`md-${row.id}`, fence(row)).text_size(BODY)));
+      .child(TextView.markdown(`md-${row.id}`, fence(row)).text_size(BODY).selectable(true)));
     case "tools": return lane(width, tools(t, row, width, open));
     case "think": return lane(width, think(t, row, open));
     case "tail": return div().h(TAIL);
