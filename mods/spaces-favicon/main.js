@@ -29,6 +29,8 @@ const rowHeight = ({ tree }) => (tree ? 32 : 34);
 // One row's geometry, shared by a space and the agents under it: the name starts past the icon,
 // and an agent's dot sits centred under that icon with its name on the space's own text edge.
 const ROW_PX = 12, AVATAR = 18, NAME_GAP = 9, DOT = 6;
+const BADGE = 14;   // the "needs you" square, in the avatar's column
+const NEEDS_BG = "#2e1a28", NEEDS_HOVER = "#3b2133";   // a row waiting on you, and that row hovered
 const MACHINE_GAP = 20, GROUP_GAP = 10;   // between machines, and between the spaces under one
 const ROW_RADIUS = 8;                     // every row in the list, so hover and selection match
 const NAME_X = ROW_PX + AVATAR + NAME_GAP;
@@ -492,6 +494,12 @@ export default class Spaces extends View {
       // A working agent turns instead of sitting there, the same spinner the window header shows.
       const mark = status === "working"
         ? svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)
+        : status === "blocked"
+          // Waiting on you: a white "!" on a red square, its corners rounded like the favicons'
+          // (5 on 18, kept in proportion at this size).
+          ? h_flex().size(BADGE).flex_none().items_center().justify_center()
+            .rounded(Math.round(BADGE * 5 / AVATAR)).bg(t.blocked)
+            .text_size(BADGE * 0.72).font_bold().text_color("#ffffff").child("!")
         : agent || probed
           ? div().size(DOT).flex_none().rounded(DOT / 2).bg(tone(t, status ?? "unknown"))
           : svg("mods/workspace-chrome/terminal.svg").size(11).flex_none().text_color(t.dim);
@@ -499,8 +507,11 @@ export default class Spaces extends View {
       const git = this.git[tabWhere(w, c, ps) ?? ""] ?? null;
       return h_flex().id(`space-tab-${c.id}`).h(30).pl(ROW_PX).pr(ROW_PX).gap(NAME_GAP)
         .items_center().rounded(ROW_RADIUS)
-        .cursor_pointer().hover((st) => st.bg(t.hover))
-        .when(on, (el) => el.bg(t.selected))
+        .cursor_pointer()
+        // Waiting on you, the row says so too, whether or not it is the one shown; hovering it
+        // lifts the same red a little rather than turning it navy.
+        .when(status !== "blocked", (el) => el.hover((st) => st.bg(t.hover)).when(on, (e2) => e2.bg(t.selected)))
+        .when(status === "blocked", (el) => el.bg(NEEDS_BG).hover((st) => st.bg(NEEDS_HOVER)))
         // The same menu the tab bar opened on a tab: Rename, Close, and the rest.
         .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260,
           props: { tab: "tab", target: { id: c.id, space: w.id } } }))
@@ -517,6 +528,26 @@ export default class Spaces extends View {
         .child(git ? this.gitTail(git, { tree: false, name: c.name, part: "branch" }, t) : div().flex_1());
     });
   }
+
+  /** The + at the end of a space's row: Herdr's own new menu (Terminal, the agents it knows, a
+   *  space, a worktree), the one the + at the top opens. That menu makes things in the selected
+   *  space, so this selects its space first and opens the menu a beat later, once that has landed.
+   *  The press stops here, so it neither starts dragging the row nor selects it on release. */
+  newButton(w, t) {
+    return h_flex().id(`space-new-${w.id}`).size(22).flex_none().items_center().justify_center()
+      .rounded(6).text_color(t.dim).cursor_pointer()
+      .hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .tooltip("New tab")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        const open = () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512, at: "pointer" });
+        if (w.active) return open();
+        run("space.select", { id: w.id });
+        cx.timer.after(80, open);
+      })
+      .child(svg("mods/chrome-plain/plus.svg").size(13));
+  }
+
 
   /** Whether one of this space's tabs is the shown one, which is then the row to light. */
   tabFocused(w) {
@@ -590,10 +621,26 @@ export default class Spaces extends View {
       const connected = !m || machine?.state === "connected";
       const rebuilt = this.rebuilt(machine) || !!repair;
       const folded = this.folded.has(m);
-      const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none();
+      const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(collapsed ? 13 : 16).flex_none();
+      // Expanded, the machine's icon fills the avatar column the spaces under it use, so its name
+      // starts on their text edge, with the connection dot laid over its corner — ringed in the
+      // sidebar's own color to sit cleanly on it. Hovered, the slot shows the fold chevron instead.
+      const hovered = this.overMachine === (m ?? "");
+      const dot = div().absolute().right(-2).bottom(-2).size(10).rounded(5)
+        .border_2().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
+      const slot = h_flex().relative().w(AVATAR).h(AVATAR).flex_none().items_center().justify_center()
+        .when(hovered, (el) => el.text_color(t.foreground)
+          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(12)))
+        .when(!hovered, (el) => el.child(icon).child(dot));
       const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
-      const head = h_flex().id(`machine-${m ?? "local"}`).h(30).flex_none().px(collapsed ? 0 : 12).gap(7).items_center().text_size(12).text_color(t.dim)
-        .when(!collapsed, el => el.rounded(ROW_RADIUS))
+      const head = h_flex().id(`machine-${m ?? "local"}`).h(30).flex_none().px(collapsed ? 0 : ROW_PX).gap(collapsed ? 7 : NAME_GAP).items_center().text_size(12).text_color(t.dim)
+        .when(!collapsed, el => el.rounded(ROW_RADIUS)
+          .on_hover((on, cx) => {
+            const was = this.overMachine === (m ?? "");
+            if (on === was) return;
+            this.overMachine = on ? (m ?? "") : null;
+            cx.notify();
+          }))
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
         .cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => {
@@ -601,7 +648,7 @@ export default class Spaces extends View {
           localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
           cx.notify();
         })
-        .when(!collapsed, el => el.child(icon))
+        .when(!collapsed, el => el.child(slot))
         .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
         .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
           .when(!connected && !rebuilt, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
@@ -612,24 +659,27 @@ export default class Spaces extends View {
               .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
               .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
               .child(repair?.busy ? "Connecting…" : "Connect"))))
-          .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
-          .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
-          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
+          );
       const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(32).flex_none().px(collapsed ? 0 : 12).gap(7).items_center().rounded(ROW_RADIUS)
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New space on ${m ?? "this computer"}`)
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
-        .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"));
+        .when(!collapsed, el => el.h(30).px(ROW_PX).gap(NAME_GAP).text_size(14)
+          .child(h_flex().w(AVATAR).flex_none().items_center().justify_center()
+            .child(svg("mods/workspace-chrome/plus.svg").size(12)))
+          .child("New"));
       if (!collapsed && rebuilt) return [head];
       const cell = collapsed ? railCell : (el) => el;
       // Air between the machines, and less of it between the spaces inside one. The first of each
       // takes none: the space belongs above the group, not inside it.
       const top = collapsed || m === machineNames[0] ? (el) => el : (el) => el.mt(MACHINE_GAP);
       const spaced = (r, i) => (i === 0 || collapsed ? draw(r) : draw(r).mt(GROUP_GAP));
-      return [top(cell(head)), ...(folded ? [] : mine.length ? mine.map(spaced) : [loading(m) ? loadingRow(m) : cell(empty)])];
+      // "+ New" — a new space on this machine — closes the machine's list, once it has loaded.
+      const after = collapsed || !connected ? [] : [empty.mt(mine.length ? GROUP_GAP : 0)];
+      return [top(cell(head)), ...(folded ? [] : mine.length ? [...mine.map(spaced), ...after]
+        : loading(m) ? [loadingRow(m)] : collapsed ? [cell(empty)] : after)];
     });
   }
 
@@ -757,7 +807,8 @@ export default class Spaces extends View {
           .when(!tree && Boolean(icon), el => el.child(h_flex().size(AVATAR).flex_none().rounded(5).overflow_hidden().child(image(icon).size(AVATAR).rounded(5))))
           .when(!tree && !icon, el => el.child(h_flex().size(AVATAR).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
           .child(div().flex_shrink(0).max_w(150).truncate().font_semibold().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, { tree, name: w.name, part: "repo" }, t) : div().flex_1()),
+          .child(g ? this.gitTail(g, { tree, name: w.name, part: "repo" }, t) : div().flex_1())
+          .child(this.newButton(w, t)),
       );
   }
 

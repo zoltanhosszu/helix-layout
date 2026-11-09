@@ -46,7 +46,9 @@ export default class WorkspaceChrome extends View {
           .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent))));
       // Add machine is left out; the machines list in Settings adds one too.
     }
-    return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
+    // The same rule the footer has above Settings, under this row: at the header's height, it runs
+    // on into the header's own bottom border as one line across the window.
+    return h_flex().size_full().bg(t.chrome).border_b(1).border_color(t.border).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       // No badge in the corner: the space this row gives the brand is given to the row instead,
       // so the search and the sidebar toggle stay where they were.

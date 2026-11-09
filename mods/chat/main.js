@@ -565,6 +565,13 @@ export default class Chat extends View {
     for (const ms of [40, 160, 400, 900]) {
       cx?.timer?.after(ms, () => { if (this.showing === addr && this.follow) this.toNewest(this.logs.get(addr)); });
     }
+    // Opening a conversation puts the keyboard in its reply box, ready to type. Again a moment
+    // later: the click that chose it (a sidebar row) finishes after this, and the app hands focus
+    // to the tab's terminal as it shows the tab.
+    if (this.shown() && !this.asPane()) {
+      this.input.focus();
+      cx?.timer?.after(120, () => { if (this.showing === addr && this.shown()) this.input.focus(); });
+    }
     cx?.notify?.();
   }
 
