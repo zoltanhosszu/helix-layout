@@ -1,0 +1,98 @@
+// The agent's line — who is answering, with what, and under which permission mode — as the footer
+// draws it, and as an empty conversation draws it under the agent's logo instead (chat mod).
+// The same file is in both mods — one cannot import from the other's folder — so a change to
+// either goes into the other too.
+
+import { div, svg, image } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { shared, openOverlay } from "herdr";
+
+const META = "chat.meta";          // terminal → { model, effort, mode }, from the chat mod
+const PROGRAMS = "chat.programs";  // terminal → the program found running there, same source
+
+// What an agent is called, by the program behind it. Herdr names the reporting ones; for one
+// started by hand the spaces list says which program it found.
+const CALLED = {
+  "claude-code": "Claude", claude: "Claude", codex: "Codex", aider: "Aider",
+  goose: "Goose", amp: "Amp", pi: "Pi", "cursor-agent": "Cursor",
+};
+// The logo for one, from the app's icons, when the program brings none of its own.
+const ICON_FOR = { "claude-code": "claude", claude: "claude", codex: "codex", amp: "amp", cursor: "cursor",
+  "cursor-agent": "cursor", pi: "pi", opencode: "opencode" };
+const EFFORT_ROWS = 5;   // low … max, as footer-pick lists them
+const titled = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+
+/** "claude-opus-5" → "Opus 5"; "claude-sonnet-4-5-20250929" → "Sonnet 4.5". */
+export function modelName(id) {
+  const s = String(id ?? "").replace(/^claude-/, "").replace(/-\d{8}$/, "");
+  const m = /^(opus|sonnet|haiku|fable)-(\d+(?:-\d+)?)/.exec(s);
+  // Codex's: "gpt-5.6-sol" → "GPT-5.6 Sol".
+  const gpt = /^gpt-([\d.]+)(?:-(.+))?$/.exec(s);
+  if (gpt) return [`GPT-${gpt[1]}`, ...(gpt[2] ?? "").split("-").filter(Boolean).map(titled)].join(" ");
+  return m ? `${titled(m[1])} ${m[2].replace("-", ".")}` : s.replace(/-/g, " ");
+}
+
+/** "medium" → "Medium", "xhigh" → "Extra high". */
+export function effortName(effort) {
+  const s = String(effort ?? "");
+  return s === "xhigh" ? "Extra high" : titled(s);
+}
+
+/** "acceptEdits" → "Accept edits", "auto" → "Auto". */
+export function modeName(mode) {
+  const s = String(mode ?? "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+  return s === "default" ? "Ask" : titled(s);
+}
+
+// Logos given for the layout, ahead of anything else: mods/chat/logos.
+// Each is one colour, so it is drawn as a vector in that colour (svg) — an image of an SVG is
+// rasterized at the file's own small size and goes blurry when drawn bigger.
+const LOGOS = {
+  "claude-code": ["claude", "#d97757"], claude: ["claude", "#d97757"], codex: ["codex", "#111111"],
+  cursor: ["cursor", "#26251e"], "cursor-agent": ["cursor", "#26251e"],
+};
+
+/** The agent's logo at a size, or null. */
+export function agentLogo(p, t, size) {
+  const given = LOGOS[p?.app ?? ""] ?? LOGOS[(shared(PROGRAMS) ?? {})[p?.terminal ?? ""] ?? ""];
+  if (given) return svg(`mods/chat/logos/${given[0]}.svg`).size(size).flex_none().text_color(given[1]);
+  const own = p?.program?.icon;
+  if (own) return p.program.tint ? svg(own).size(size).flex_none().text_color(t.foreground) : image(own).w(size).h(size).flex_none();
+  const name = ICON_FOR[p?.app ?? ""] ?? ICON_FOR[(shared(PROGRAMS) ?? {})[p?.terminal ?? ""] ?? ""];
+  return name ? svg(`icons/${name}.svg`).size(size).flex_none().text_color(t.foreground) : null;
+}
+
+/** A part of the line that opens the switch for it (footer-pick), at the pointer. */
+function picker(t, part, p, hover) {
+  const rows = 4;   // four models, four modes
+  const extra = part.pick === "model" ? 9 + 21 + EFFORT_ROWS * 29 : 0;   // the effort list under the models
+  return div().id(`foot-${part.pick}`).px(6).h(22).flex().items_center().rounded(5)
+    .cursor_pointer().hover((st) => st.bg(hover))
+    .tooltip(part.pick === "model" ? "Switch model" : "Switch permission mode")
+    .on_click(() => openOverlay({ mod: "footer-pick", kind: "popup", width: 200, height: 44 + rows * 29 + 24 + extra,
+      at: "pointer", props: { kind: part.pick, terminal: p.terminal, current: part.current,
+        currentMode: part.pick === "mode" ? part.current : undefined, effort: part.effort } }))
+    .child(part.text);
+}
+
+/** The line for a pane's agent, or null when there is nothing to say. */
+export function agentLine(t, p, hover) {
+  const meta = (shared(META) ?? {})[p?.terminal ?? ""] ?? {};
+  const kind = CALLED[p?.app ?? ""] ?? CALLED[(shared(PROGRAMS) ?? {})[p?.terminal ?? ""] ?? ""]
+    ?? titled(String(p?.app ?? "").replace(/-code$/, ""));
+  // The effort the model answers with goes after its name: "Opus 5.5 Medium".
+  const model = [modelName(meta.model), effortName(meta.effort)].filter(Boolean).join(" ");
+  const mode = modeName(meta.mode);
+  // The model and the mode of a Claude Code agent open a menu that switches them; while it is
+  // asking you something, a keystroke would answer that instead, so they stay plain text then.
+  const switchable = kind === "Claude" && p?.status !== "blocked";
+  const parts = [
+    kind && { text: kind },
+    model && { text: model, pick: "model", current: modelName(meta.model), effort: meta.effort },
+    mode && { text: mode, pick: "mode", current: meta.mode },
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  const row = h_flex().gap(4).items_center().text_color(t.foreground);
+  for (const part of parts) row.child(switchable && part.pick ? picker(t, part, p, hover) : div().px(6).child(part.text));
+  return row;
+}

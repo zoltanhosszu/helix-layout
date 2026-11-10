@@ -162,8 +162,17 @@ export function markdownHeight(text, width, spans = null) {
       continue;
     }
     const quote = /^>\s?/.test(line);
-    if (para && !quote) { para.text += " " + line.trim(); continue; }
+    if (para && !quote) {
+      para.text += " " + line.trim();
+      if (/(\\|\s{2})$/.test(line)) close();
+      continue;
+    }
     close();
+    // A line ending in a hard break ("\\" or two spaces) stands as a line of its own.
+    if (/(\\|\s{2})$/.test(line)) {
+      h += wrapped(line.replace(/^>\s?/, "").replace(/\\$/, "").replace(/\*\*|__|`/g, ""), quote ? width - 24 : width, BODY) * LH;
+      continue;
+    }
     para = { text: line.replace(/^>\s?/, ""), width: quote ? width - 24 : width, fs: BODY, lh: LH };
   }
   close();
@@ -184,7 +193,7 @@ function cells(line) {
 export function rowHeight(row, width, open = false) {
   switch (row.k) {
     // Mine sit in their own air: GAP above and GAP extra below doubles the space on both sides.
-    case "user": return markdownHeight(row.text, Math.floor(width * USER_W) - PAD_X) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0);
+    case "user": return markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0);
     case "assistant": return markdownHeight(row.text, width) + GAP + 4;
     case "code": return markdownHeight(fence(row), width) + GAP;
     case "tools": return CHIP + GAP + (open ? row.calls.length * CHIP * 0.8 + 8 : 0);
@@ -206,12 +215,24 @@ function lane(width, child, end = false, room = 0) {
     .child(h_flex().w_full().max_w(width).when(end, (el) => el.justify_end()).child(child));
 }
 
+// What you typed keeps its line breaks: markdown would run single ones together, so each becomes
+// a hard break — outside code fences, where they already stand.
+export function typedBreaks(text) {
+  let fenced = false;
+  return String(text ?? "").split("\n").map((l, i, all) => {
+    const fence = /^\s*(```|~~~)/.test(l);
+    if (fence) fenced = !fenced;
+    const next = all[i + 1];
+    return fenced || fence || next === undefined || !l.trim() || !next.trim() || /^\s*(```|~~~)/.test(next) ? l : `${l}\\`;
+  }).join("\n");
+}
+
 function userBubble(t, row, width) {
   return v_flex()
     .max_w(Math.floor(width * USER_W))
     .px(PAD_X / 2).py(PAD_Y / 2).rounded(16)
     .bg(t.accent + "20").text_color(t.foreground)
-    .child(TextView.markdown(`md-${row.id}`, row.text || "").text_size(BODY).selectable(true))
+    .child(TextView.markdown(`md-${row.id}`, typedBreaks(row.text)).text_size(BODY).selectable(true))
     .when(Boolean(row.images), (el) => el.child(div().pt(4).text_size(SMALL).text_color(t.dim)
       .child(row.images === 1 ? "1 image" : `${row.images} images`)));
 }

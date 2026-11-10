@@ -1,4 +1,4 @@
-// One agent's conversation, read from Claude Code's own session log.
+// One agent's conversation, read from Claude Code's own session log (or Codex's: CODEX_READER).
 //
 // Claude Code keeps a JSON Lines log per session, at
 // ~/.claude/projects/<the folder, every character that is not a letter or digit turned into "-">/<id>.jsonl.
@@ -81,13 +81,26 @@ USED = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"
 # "/model" answers in the log ("Set model to 'Opus 5.5 (default)'", "Kept model as …", quoted in backticks), long before
 # the next reply names the model: a switch shows in the footer as soon as it is made.
 MODEL_SET = re.compile(r"(?:Set|Kept) model (?:to|as) \\x60?(?:\\x1b\\[[0-9;]*m)?([^\\x60\\x1b(<\\n]+)")
+EFFORT_SET = re.compile(r"(?:Set|Kept) effort level (?:to|as) \\x60?(?:\\x1b\\[[0-9;]*m)?([a-z]+)")
+
+def stdout(e):
+    # Only a command's own answer counts: a message that merely quotes one ("Set model to X")
+    # is someone talking about a switch, not making it.
+    m = e.get("message")
+    c = m.get("content") if isinstance(m, dict) else e.get("content")
+    return c if isinstance(c, str) and c.lstrip().startswith("<local-command-stdout>") else ""
 
 def note(e, raw):
-    if b"model to" in raw or b"model as" in raw:
-        # The last one on the line: an entry can carry several commands' answers.
-        found = MODEL_SET.findall(raw.decode("utf-8", "replace").encode().decode("unicode_escape", "replace"))
+    said = stdout(e) if (b"model to" in raw or b"model as" in raw or b"effort level" in raw) else ""
+    if said:
+        # The last one in the answer: an entry can carry several commands' answers.
+        found = MODEL_SET.findall(said)
         if found and found[-1].strip():
             meta["model"] = found[-1].strip()
+        # And "/effort" ("Set effort level to high"), for the same reason.
+        found = EFFORT_SET.findall(said)
+        if found:
+            meta["effort"] = found[-1]
     t = e.get("type")
     if t == "permission-mode":
         meta["mode"] = e.get("permissionMode") or meta.get("mode")
@@ -106,6 +119,9 @@ def note(e, raw):
         model = m.get("model")
         if isinstance(model, str) and not model.startswith("<"):
             meta["model"] = model
+        # How hard it was asked to think ("low" … "max"), written beside each reply.
+        if isinstance(e.get("effort"), str) and e.get("effort"):
+            meta["effort"] = e["effort"]
         u = m.get("usage") or {}
         spent = sum(int(u.get(k) or 0) for k in USED if isinstance(u.get(k), int))
         # The newest answer carries the whole prompt it was given, so its own total is the
@@ -128,7 +144,8 @@ with open(path, "rb") as f:
             continue
         if (b'"type":"user"' not in raw and b'"type":"assistant"' not in raw
                 and b'"turn_duration"' not in raw and b'"permission-mode"' not in raw
-                and b'compact_boundary' not in raw and b'model to' not in raw and b'model as' not in raw):
+                and b'compact_boundary' not in raw and b'model to' not in raw and b'model as' not in raw
+                and b'effort level' not in raw):
             continue
         try:
             e = json.loads(raw)
@@ -148,6 +165,168 @@ if keep:
 if meta:
     sys.stdout.write("##" + json.dumps(meta, separators=(",", ":")) + "\\n")
 sys.stdout.write("@@%d\\n" % pos)
+`;
+
+// Codex keeps its own log, one per session: ~/.codex/sessions/<y>/<m>/<d>/rollout-<when>-<id>.jsonl,
+// a line per event. CODEX_READER reads it the way READER reads Claude Code's and prints the same
+// shapes READER does — a user message, an assistant reply with its tool calls, a tool's result,
+// the end of a turn — so everything past the reader draws a Codex conversation like any other.
+const CODEX_READER = `
+import json, re, sys
+from collections import deque
+path, mode, arg = sys.argv[1], sys.argv[2], int(sys.argv[3])
+MAX_LINE = 2000000
+meta = {}
+PATCHED = re.compile(r"^\\*\\*\\* (?:Update|Add|Delete) File: (.+)$", re.M)
+
+def dump(e):
+    return json.dumps(e, separators=(",", ":"))
+
+def said(uid, role, content):
+    return dump({"type": role, "uuid": uid, "message": {"role": role, "content": content}})
+
+def call(p):
+    # A shell command, a patch, or a tool of its own: as the one line a collapsed call shows.
+    name = p.get("name") or "tool"
+    raw = p.get("arguments") if p.get("type") == "function_call" else p.get("input")
+    args = {}
+    if isinstance(raw, str):
+        try:
+            args = json.loads(raw)
+        except Exception:
+            args = {}
+    if not isinstance(args, dict):
+        args = {}
+    if name in ("exec_command", "shell", "local_shell") or p.get("type") == "local_shell_call":
+        cmd = args.get("cmd") or args.get("command") or ((p.get("action") or {}).get("command"))
+        if isinstance(cmd, list):
+            cmd = " ".join(str(x) for x in cmd)
+            cmd = re.sub(r"^(?:bash|zsh|sh) -l?c ", "", cmd)
+        return "Bash", {"command": str(cmd or "")[:8000]}
+    if name == "apply_patch":
+        text = raw if isinstance(raw, str) and not args else str(args.get("input") or raw or "")
+        files = PATCHED.findall(text)
+        return "Edit", {"file_path": files[0].strip() if files else "", "command": text[:8000]}
+    inp = {k: str(v)[:300] for k, v in args.items() if isinstance(v, (str, int, float))}
+    if isinstance(raw, str) and not args:
+        inp["command"] = raw[:8000]
+    return name, inp
+
+def convert(e, uid):
+    t = e.get("type")
+    p = e.get("payload") or {}
+    k = p.get("type")
+    if t == "turn_context":
+        if isinstance(p.get("model"), str):
+            meta["model"] = p["model"]
+        effort = p.get("effort") or ((p.get("collaboration_mode") or {}).get("settings") or {}).get("reasoning_effort")
+        if isinstance(effort, str):
+            meta["effort"] = effort
+        sandbox = (p.get("sandbox_policy") or {}).get("type")
+        approval = p.get("approval_policy")
+        plan = ((p.get("collaboration_mode") or {}).get("mode")) == "plan"
+        meta["mode"] = ("plan" if plan else "readOnly" if sandbox == "read-only"
+                        else "fullAccess" if sandbox == "danger-full-access" else "auto" if sandbox else approval)
+        return None
+    if t == "event_msg":
+        if k == "user_message" and isinstance(p.get("message"), str):
+            return said(uid, "user", p["message"])
+        if k in ("task_complete", "turn_aborted"):
+            return dump({"type": "system", "subtype": "turn_duration"})
+        if k == "token_count":
+            last = (p.get("info") or {}).get("last_token_usage") or {}
+            if isinstance(last.get("total_tokens"), int):
+                meta["used"] = last["total_tokens"]
+        return None
+    if t != "response_item":
+        return None
+    if k == "message" and p.get("role") == "assistant":
+        text = "".join(b.get("text") or "" for b in p.get("content") or [] if b.get("type") == "output_text")
+        return said(uid, "assistant", [{"type": "text", "text": text}]) if text.strip() else None
+    if k == "reasoning":
+        text = "\\n\\n".join(b.get("text") or "" for b in p.get("summary") or [] if isinstance(b, dict))
+        return said(uid, "assistant", [{"type": "thinking", "thinking": text}]) if text.strip() else None
+    if k in ("function_call", "custom_tool_call", "local_shell_call"):
+        name, inp = call(p)
+        return said(uid, "assistant", [{"type": "tool_use", "id": p.get("call_id") or uid, "name": name, "input": inp}])
+    if k in ("function_call_output", "custom_tool_call_output"):
+        out = p.get("output")
+        text = out if isinstance(out, str) else json.dumps(out)[:4000]
+        failed = bool(re.search(r"(?:Process exited with code|exit(?:ed)? code:?) [1-9]", text[:600]))
+        return said(uid, "user", [{"type": "tool_result", "tool_use_id": p.get("call_id"), "is_error": failed}])
+    return None
+
+keep = deque(maxlen=arg) if mode == "head" else None
+pos = 0 if mode == "head" else arg
+with open(path, "rb") as f:
+    f.seek(pos)
+    while True:
+        raw = f.readline()
+        if not raw.endswith(b"\\n"):
+            break
+        at = pos
+        pos += len(raw)
+        if len(raw) > MAX_LINE or b'"world_state"' in raw[:80] or b'"session_meta"' in raw[:80]:
+            continue
+        try:
+            e = json.loads(raw)
+        except Exception:
+            continue
+        line = convert(e, "cx%d" % at)
+        if line is None:
+            continue
+        if keep is None:
+            sys.stdout.write(line + "\\n")
+        else:
+            keep.append(line)
+if keep:
+    sys.stdout.write("\\n".join(keep) + "\\n")
+if meta:
+    sys.stdout.write("##" + json.dumps(meta, separators=(",", ":")) + "\\n")
+sys.stdout.write("@@%d\\n" % pos)
+`;
+
+// The log a codex process writes. It holds the file open, so the process (or the one it runs —
+// the npm codex is node starting the real binary) says which; until it has said anything it has
+// no log, which is the empty conversation (exit 5). Failing that, the newest interactive session
+// started in this folder since the process did. Exit 4: no codex here.
+const CODEX_SESSION = `
+import glob, json, os, subprocess, sys, time
+pid, cwd = int(sys.argv[1]), sys.argv[2]
+def kids(p):
+    try:
+        out = subprocess.run(["pgrep", "-P", str(p)], capture_output=True, text=True).stdout.split()
+    except Exception:
+        return []
+    return [int(x) for x in out] + [k for x in out for k in kids(int(x))]
+for p in [pid] + kids(pid):
+    try:
+        names = subprocess.run(["lsof", "-p", str(p), "-Fn"], capture_output=True, text=True).stdout
+    except Exception:
+        continue
+    for n in names.splitlines():
+        if n.startswith("n") and "/.codex/sessions/" in n and n.endswith(".jsonl"):
+            sys.stdout.write(n[1:])
+            sys.exit(0)
+try:
+    started = time.mktime(time.strptime(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
+        capture_output=True, text=True).stdout.strip()))
+except Exception:
+    started = 0
+logs = sorted(glob.glob(os.path.expanduser("~/.codex/sessions/*/*/*/rollout-*.jsonl")), key=os.path.getmtime, reverse=True)
+for f in logs[:40]:
+    if os.path.getmtime(f) < started:
+        break
+    try:
+        first = json.loads(open(f).readline())
+    except Exception:
+        continue
+    m = first.get("payload") or {}
+    if first.get("type") == "session_meta" and m.get("cwd") == cwd and m.get("originator") != "codex_exec":
+        sys.stdout.write(f)
+        sys.exit(0)
+sys.stdout.write("-")
+sys.exit(5)
 `;
 
 /** "mac-mini/t8" → "mac-mini"; a local address → null, which \`exec\` reads as this machine. */
@@ -181,12 +360,14 @@ sys.exit(0 if os.path.isfile(path) else 5)
 
 /** The session running in this terminal: { path, ready } (ready: its log exists yet), or null
  *  when that cannot be told. */
-async function sessionLog(address, on) {
+async function sessionLog(address, on, kind, cwd) {
   try {
     const r = await hc(["get", address, "--json"]);
     const pid = JSON.parse(r.stdout || "{}").foreground?.pid;
     if (!pid) return null;
-    const found = await exec("python3", ["-c", SESSION, String(pid)], { on });
+    const found = kind === "codex"
+      ? await exec("python3", ["-c", CODEX_SESSION, String(pid), cwd ?? ""], { on })
+      : await exec("python3", ["-c", SESSION, String(pid)], { on });
     const path = (found.stdout ?? "").trim();
     if (!path || (found.code !== 0 && found.code !== 5)) return null;
     return { path, ready: found.code === 0 };
@@ -206,10 +387,10 @@ async function locate(cwd, on) {
 }
 
 /** Runs READER over the log: `head` brings back the last `arg` messages, `tail` those after byte `arg`. */
-async function read(path, mode, arg, on) {
+async function read(path, mode, arg, on, kind) {
   let r;
   try {
-    r = await exec("python3", ["-c", READER, path, mode, String(arg)], { on });
+    r = await exec("python3", ["-c", kind === "codex" ? CODEX_READER : READER, path, mode, String(arg)], { on });
   } catch (e) {
     return { err: `python3 could not run (${e?.message ?? e}).` };
   }
@@ -316,9 +497,10 @@ export function findServer(rows) {
 
 /** The rows one agent's chat draws, kept in step with its log. */
 export class Log {
-  constructor(address, cwd) {
+  constructor(address, cwd, kind = "claude") {
     this.address = address;
     this.cwd = cwd;
+    this.kind = kind;       // whose log: "claude" (Claude Code) or "codex"
     this.on = machineOf(address);
     this.path = null;
     this.err = null;
@@ -354,7 +536,7 @@ export class Log {
       // The session's own log first. A log found that way is kept when a later look cannot say
       // (a tool's process in front of claude for a moment): the folder's newest would be a guess,
       // and in a folder two agents share, the other one's conversation.
-      const own = await sessionLog(this.address, this.on);
+      const own = await sessionLog(this.address, this.on, this.kind, this.cwd);
       if (own) this.bySession = true;
       // A session that has said nothing yet has no log: it is an empty conversation, looked for
       // again on every poll so its first message shows as soon as it is written.
@@ -367,6 +549,7 @@ export class Log {
       }
       const found = own ? { path: own.path, why: null }
         : this.bySession && this.path ? { path: this.path, why: null }
+        : this.kind === "codex" ? { path: null, why: "No Codex conversation found for this terminal." }
         : await locate(this.cwd, this.on);
       this.locatedAt = Date.now();
       if (found.path && found.path !== this.path) { this.path = found.path; this.reset(); this.changed = true; }
@@ -374,7 +557,7 @@ export class Log {
       if (!this.path) return true;
     }
     const first = this.off < 0;
-    const r = await read(this.path, first ? "head" : "tail", first ? WANT : this.off, this.on);
+    const r = await read(this.path, first ? "head" : "tail", first ? WANT : this.off, this.on, this.kind);
     if (r.err) { this.err = r.err; return true; }
     this.err = null;
     if (r.pos < this.off) { this.reset(); return true; }   // the log was replaced under us

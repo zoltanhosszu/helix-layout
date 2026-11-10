@@ -1,6 +1,13 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
+import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared, exec } from "herdr";
+
+// A new tab or agent starts in the space's main checkout — the repo's own folder, not the worktree
+// the focused terminal happens to be in — which is where master/main lives. Herdr would start it
+// wherever the focused terminal is. The checkout is not switched to master/main: that would move
+// whatever is being worked on there; it is simply the folder that branch is kept in.
+const MAIN_CHECKOUT = `cd "$0" 2>/dev/null || exit 1; d=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 2; `
+  + `[ "$(basename "$d")" = .git ] && d=$(dirname "$d"); printf '%s' "$d"`;
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -29,6 +36,14 @@ export default class NewMenu extends View {
     this.agents = shared(KNOWN)?.[where] ?? [];
     this.handle = cx.focus_handle();
     this.handle.focus();
+    // Where new tabs go, worked out while the menu is up. Not a repo (or no folder): Herdr's own
+    // choice stands.
+    const space = spaces().find(s => s.active);
+    const start = panes().find(p => p.focused && p.cwd)?.cwd ?? panes().find(p => space?.tabs?.some(t => t.id === p.tab) && p.cwd)?.cwd ?? space?.folder;
+    this.home = null;
+    this.homeReady = !start ? Promise.resolve() : exec("sh", ["-c", MAIN_CHECKOUT, start], { on: machine ?? undefined })
+      .then(r => { if (r.code === 0 && (r.stdout ?? "").trim()) this.home = r.stdout.trim(); })
+      .catch(() => {});
     cx.spawn(async cx => {
       try {
         this.agents = await knownAgents({ on: machine });
@@ -42,7 +57,7 @@ export default class NewMenu extends View {
     const t = theme();
     return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.hover(s => s.bg(t.selected)))
-      .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
+      .on_click((_e, cx) => { if (enabled) cx.spawn(async () => { await this.homeReady; closeOverlay(props().overlay); action(); }); })
       .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
   }
   render() {
@@ -54,18 +69,21 @@ export default class NewMenu extends View {
     const choices = installed;
     return v_flex().min_h(0).w_full().h(Math.min(491, 167 + Math.max(1, choices.length) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
-      .on_key_down((e) => {
+      .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
         const agent = /^[1-9]$/.test(e.key) ? installed[Number(e.key) - 1] : null;
         if (!agent) return;
-        closeOverlay(props().overlay);
-        run("tab.new", { name: agent.name, space: space?.id, argv: agent.run });
+        cx.spawn(async () => {
+          await this.homeReady;
+          closeOverlay(props().overlay);
+          run("tab.new", { name: agent.name, space: space?.id, argv: agent.run, folder: this.home ?? undefined });
+        });
       })
-      .child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
+      .child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id, folder: this.home ?? undefined }), shortcut("tab.new")))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
-          () => run("tab.new", { name: a.name, space: space?.id, argv: a.run }), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
+          () => run("tab.new", { name: a.name, space: space?.id, argv: a.run, folder: this.home ?? undefined }), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
         .when(this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not load agents" : "Checking installed agents…"))))
       .child(div().h(1).mx(4).my(5).bg(t.border))
       .child(this.row("space", div().w(14).child("+"), "New space", () => run("space.new"), shortcut("space.new")))

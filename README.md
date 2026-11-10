@@ -5,20 +5,26 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
 - `layouts/Helix.json` — the window: sidebar, header, the Chat/Terminal stack, the side panels.
   There is no tab bar: every tab is a row in the sidebar, and the two halves fill the work area.
 - `mods/chat` — the conversation, read from the terminal's own Claude Code session (found through
-  `~/.claude/sessions/<pid>.json`), with the reply box and a card for the agent's questions that
-  shows the exact command and answers to 1–9 and Enter.
+  `~/.claude/sessions/<pid>.json`) or Codex session (`~/.codex/sessions`, the file the process has
+  open), with the reply box and a card for the agent's questions — a permission prompt with the
+  exact command, or a multiple-choice question with each option's description — answered with 1–9,
+  Enter, or (for a question) a typed reply. An empty conversation shows the agent's logo with the
+  footer's line under it. The logos are in `mods/chat/logos`.
 - `mods/work-header` — the window header: the agent's status, name and folder, Files and Changes,
   the branch's pull request, a dev server it started, and the Chat | Terminal switch.
 - `mods/pane-chat` — the pane header (a clone of Herdr's `pane`), for the Terminal half's splits.
 - `mods/spaces-favicon` — the spaces list (a clone of Herdr's `spaces`): each web app's favicon, the
   tabs under their space with the branch each one is on, and a "done" read in the chat counted as seen.
+  It also keeps in-app banners off (sounds stay): Herdr restores its `toast` mod at every start, so
+  this copies `quiet-toast.js` back over it whenever it loads.
 - `mods/chrome-plain` — the sidebar's top and footer (a clone of Herdr's `workspace-chrome`), without
   the brand badge, Add machine or the sidebar toggle. It and the spaces list wear the sidebar's own
   dark palette, so the theme dresses only the rest of the window.
-- `mods/work-footer` — the line under the conversation: agent, model, permission mode, and a ring
-  for how much of the context window is spent, all read from the session log by the chat. The
-  model and the mode open `mods/footer-pick`, which switches them in the agent itself (`/model`,
-  or Claude Code's Shift+Tab cycle, pressed all at once and checked once).
+- `mods/work-footer` — the line under the conversation: agent, model with its effort, and
+  permission mode, all read from the session log by the chat. The model and the mode open
+  `mods/footer-pick`, which switches them in the agent itself (`/model` and `/effort`, or Claude
+  Code's Shift+Tab cycle, pressed all at once and checked once). The line is drawn by `line.js`,
+  kept identical in `mods/chat` too, since a mod cannot import from another's folder.
 - `mods/new-menu-installed` — Herdr's new menu (the + buttons), listing only installed agents.
 - `keys.json` — the key bindings, including `cmd-k` for the agent's suggested reply.
 

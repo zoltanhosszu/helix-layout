@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, focused, theme, run, layout, exec, shared, setShared, window as win } from "herdr";
+import { panes, focused, theme, run, layout, exec, shared, setShared, spaces, nextCommand, window as win } from "herdr";
 
 /** A node of the shown layout, by id. */
 function find(node, id) {
@@ -30,8 +30,18 @@ const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "
 const PROGRAMS = "chat.programs";  // terminal → program found running there, for one that reports nothing
 // The icon for an agent Herdr's program table does not name: by what Herdr calls it, or by the
 // program the spaces list found. Each is one of Herdr's own icons (icons/<name>.svg).
+// Each is one colour, so it is drawn as a vector in that colour (svg) — an image of an SVG is
+// rasterized at the file's own small size and goes blurry when drawn bigger.
+const LOGOS = {
+  "claude-code": ["claude", "#d97757"], claude: ["claude", "#d97757"], codex: ["codex", "#111111"],
+  cursor: ["cursor", "#26251e"], "cursor-agent": ["cursor", "#26251e"],
+};
 const ICON_FOR = { "claude-code": "claude", claude: "claude", codex: "codex", amp: "amp", cursor: "cursor",
   "cursor-agent": "cursor", pi: "pi", opencode: "opencode" };
+// The repo's main checkout for a folder (its worktrees share one git directory), or nothing for a
+// folder outside git.
+const MAIN_CHECKOUT = `cd "$0" 2>/dev/null || exit 1; d=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 2; `
+  + `[ "$(basename "$d")" = .git ] && d=$(dirname "$d"); printf '%s' "$d"`;
 const AGENT_RUN = /^(claude|codex|aider|pi|goose|amp|cursor-agent)$/;
 // The bars above and below the conversation wear a flat grey of their own, with slate text on it,
 // rather than the theme's chrome: the conversation between them keeps the theme's own white.
@@ -49,6 +59,30 @@ export default class Header extends View {
     this.pr = null;
     cx.timer.every(2000, (cx) => cx.spawn((cx) => this.checkPr(cx)));
     cx.spawn((cx) => this.checkPr(cx));
+    // "work-header.new_tab" (⌘T in keys.json): a terminal in a new tab of the shown space.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "new_tab") await this.newTab();
+        cx.notify();
+      }
+    });
+  }
+
+  /** A new terminal tab that starts in the space's main checkout — the repo's own folder, where
+   *  master/main lives — rather than in whatever worktree the focused terminal is in, which is
+   *  where Herdr's tab.new would put it. The same rule as the + menus (new-menu-installed). */
+  async newTab() {
+    const space = spaces().find((s) => s.active);
+    const start = this.pane()?.cwd ?? space?.folder;
+    let folder;
+    if (start) {
+      try {
+        const r = await exec("sh", ["-c", MAIN_CHECKOUT, start], { on: space?.machine ?? undefined });
+        if (r.code === 0 && (r.stdout ?? "").trim()) folder = r.stdout.trim();
+      } catch { /* not reachable: Herdr's own choice of folder stands */ }
+    }
+    run("tab.new", { space: space?.id, folder });
   }
 
   /** The pane the header speaks for: the focused one, else the shown tab's first terminal. */
@@ -155,6 +189,9 @@ export default class Header extends View {
    *  one for the program it turned out to be. */
   icon(p, t) {
     if (!this.isAgent(p)) return null;
+    // A logo given for the layout comes first (mods/chat/logos, as the empty conversation uses).
+    const given = LOGOS[p.app ?? ""] ?? LOGOS[(shared(PROGRAMS) ?? {})[p.terminal] ?? ""];
+    if (given) return svg(`mods/chat/logos/${given[0]}.svg`).size(15).flex_none().text_color(given[1]);
     const own = p.program?.icon;
     if (own) return p.program.tint ? svg(own).size(15).flex_none().text_color(t.foreground) : image(own).w(15).h(15).flex_none();
     const name = ICON_FOR[p.app ?? ""] ?? ICON_FOR[(shared(PROGRAMS) ?? {})[p.terminal] ?? ""];

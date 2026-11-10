@@ -12,6 +12,7 @@ import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, Vir
 import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand, notify, window as win } from "herdr";
 import { Log, findServer, machineOf } from "./log.js";
 import { column, rowHeight, rowView, scale, body, SCREEN } from "./ui.js";
+import { agentLine, agentLogo } from "./line.js";
 
 const STACK = "main", CHAT = "main-chat", TERM = "main-term";
 const MODE = "chat.mode";           // "chat" | "term": the half the person last asked for
@@ -27,6 +28,7 @@ const HINT_MS = 2500;               // how often the agent's own prompt line is 
 // message already sent is echoed in the scrollback after an ordinary one, which is how the live
 // line is told from the history.
 const PROMPT = "\u276f\u00a0";
+const EMPTY = "chat.empty";   // terminals shown empty here, whose footer line moves into the view
 const RULE = /^[\u2500\u2501\u2550_-]{8,}$/;
 // A question the agent is waiting on: "❯ 1. Yes" / "  2. No", under the line that asks it. Only
 // read as a question when the agent is actually waiting — a numbered list in an answer looks the
@@ -36,8 +38,51 @@ const WAITING = /esc to cancel|to amend|enter to confirm|esc to interrupt the/i;
 // A box's side is drawn with │. A plain | is left alone: in a shell command it is a pipe.
 const unbox = (l) => String(l).replace(/^[\s\u2502]+/, "").replace(/[\s\u2502]+$/, "");
 
+// A question the agent put to you (AskUserQuestion): a tab line of headers ("☐ Overlap"), the
+// question, then numbered options, each with its description indented under it, and last "Type
+// something." and, under a rule, "Chat about this". Its footer says "Enter to select".
+const CHOICE_FOOT = /enter to select/i;
+const CHOICE_TABS = /^\s*[\u2190\u2192]?\s*[\u2610\u2612\u2611\u2714\u2713]/;
+const TYPED = /^type something\.?$/i;
+const CHAT_ABOUT = /^chat about this$/i;
+
+/** A question of the agent's own with its choices, or null. */
+function readChoice(lines) {
+  const tail = lines.slice(-60);
+  let foot = -1;
+  for (let i = tail.length - 1; i >= Math.max(0, tail.length - 4); i--) if (CHOICE_FOOT.test(tail[i])) { foot = i; break; }
+  if (foot < 0) return null;
+  let tabs = -1;
+  for (let i = foot - 1; i >= 0; i--) if (CHOICE_TABS.test(tail[i])) { tabs = i; break; }
+  if (tabs < 0) return null;
+  // The header of the question being asked; with several, the others are tabs beside it.
+  const title = unbox(tail[tabs]).replace(/^[\u2190\s]+|[\u2192\s]+$/g, "").split(/\s{2,}/)
+    .map((h) => h.replace(/^[\u2610\u2612\u2611\u2714\u2713]\s*/, "")).filter((h) => !/^submit$/i.test(h))[0] ?? "";
+  const asked = [], options = [];
+  let typed = 0;
+  for (let i = tabs + 1; i < foot; i++) {
+    const l = unbox(tail[i]);
+    if (RULE.test(l.trim())) continue;
+    const m = OPTION.exec(l);
+    if (m) {
+      const label = m[2].replace(/^\[[ x\u2714\u2713]?\]\s*/i, "").trim();
+      const on = /^\s*[\u276f>]/.test(tail[i]);
+      if (TYPED.test(label)) { typed = Number(m[1]); continue; }
+      if (CHAT_ABOUT.test(label)) continue;
+      options.push({ n: Number(m[1]), label, desc: "", on });
+    } else if (l.trim()) {
+      if (options.length) options[options.length - 1].desc = `${options[options.length - 1].desc} ${l.trim()}`.trim();
+      else asked.push(l.trim());
+    }
+  }
+  if (!options.length) return null;
+  return { question: asked.join(" "), options, title, note: "", screenCmd: "", choice: true, typed };
+}
+
 /** The question at the end of a screen, or null. */
 export function readAsk(lines, blocked) {
+  const choice = readChoice(lines);
+  if (choice) return choice;
   const tail = lines.slice(-14);
   if (!blocked && !WAITING.test(tail.join("\n"))) return null;
   let end = -1;
@@ -80,6 +125,18 @@ export function screenMode(lines) {
   if (/accept edits on/.test(below)) return "acceptEdits";
   if (/bypass(?:ing)? permissions/.test(below)) return "bypassPermissions";
   return "default";
+}
+
+// The model as Claude Code's banner names it at the top of a session — "Opus 5.5 with medium
+// effort · Claude Team" — for a conversation whose log has not named one yet. The banner scrolls
+// away, so this is only a stand-in until the first reply says it. Null when it is not on screen.
+const BANNER = /\b(Opus|Sonnet|Haiku|Fable) (\d+(?:\.\d+)?)(?: \([^)]*\))?(?: with (\w+) effort)?/;
+export function screenModel(lines) {
+  for (const l of lines.slice(0, 6)) {
+    const m = BANNER.exec(l);
+    if (m) return { model: `claude-${m[1].toLowerCase()}-${m[2].replace(".", "-")}`, ...(m[3] ? { effort: m[3].toLowerCase() } : {}) };
+  }
+  return null;
 }
 
 // A long command shows its first lines until asked for all of it: a heredoc can run to hundreds.
@@ -234,7 +291,15 @@ export default class Chat extends View {
    *  by hand in a shell reports none, so the pane looks like a plain terminal; `probe` asks
    *  herdr-core what each one is really running, and that answer counts too. */
   isAgent(p) {
-    return p.app === "claude-code" || Boolean(this.fg.get(p.terminal)?.claude);
+    return Boolean(this.kindOf(p));
+  }
+
+  /** Whose log a pane's agent keeps: "claude", "codex", or null for anything the chat can't read. */
+  kindOf(p) {
+    if (p.app === "claude-code") return "claude";
+    if (p.app === "codex") return "codex";
+    if (p.app) return null;
+    return this.fg.get(p.terminal)?.kind ?? null;
   }
 
   /** The agent this tab is about: the focused pane when it is one, else the tab's first. */
@@ -254,21 +319,25 @@ export default class Chat extends View {
       if (p.tab !== tab || !p.terminal || p.app) continue;
       const seen = this.fg.get(p.terminal);
       if (seen && now - seen.at < FOREGROUND_MS) continue;
-      this.fg.set(p.terminal, { at: now, claude: seen?.claude ?? false });
-      let claude = false;
+      this.fg.set(p.terminal, { at: now, kind: seen?.kind ?? null });
+      let kind = null;
       try {
         const r = await hc(["get", p.terminal, "--json"]);
         const fg = JSON.parse(r.stdout || "{}").foreground ?? {};
         const argv0 = String((fg.argv ?? [])[0] ?? "").split("/").pop();
-        claude = /claude/.test(String(fg.name ?? "")) || /^claude/.test(argv0);
+        // The npm codex is node running its script: "node …/codex/bin/codex.js".
+        const script = /^(node|bun|deno)$/.test(argv0) ? String((fg.argv ?? [])[1] ?? "").split("/").pop() : "";
+        kind = /claude/.test(String(fg.name ?? "")) || /^claude/.test(argv0) ? "claude"
+          : /^codex/.test(String(fg.name ?? "")) || /^codex/.test(argv0) || /^codex(\.[cm]?js)?$/.test(script) ? "codex" : null;
       } catch { /* a terminal that went away, or core not answering: not an agent for now */ }
-      this.fg.set(p.terminal, { at: Date.now(), claude });
+      this.fg.set(p.terminal, { at: Date.now(), kind });
     }
   }
 
   log(a) {
     let l = this.logs.get(a.terminal);
-    if (!l || (a.cwd && l.cwd !== a.cwd)) { l = new Log(a.terminal, a.cwd); this.logs.set(a.terminal, l); }
+    const kind = this.kindOf(a) ?? "claude";
+    if (!l || (a.cwd && l.cwd !== a.cwd) || l.kind !== kind) { l = new Log(a.terminal, a.cwd, kind); this.logs.set(a.terminal, l); }
     return l;
   }
 
@@ -452,8 +521,11 @@ export default class Chat extends View {
     try {
       const r = await hc(["read", a.terminal, "--json"]);
       const lines = String(JSON.parse(r.stdout || "{}").text ?? "").split("\n");
-      ask = readAsk(lines, a.status === "blocked");
-      this.liveMode = { addr: a.terminal, mode: screenMode(lines) };
+      // Questions and the mode line are read the way Claude Code draws them; Codex draws its own.
+      const claude = this.kindOf(a) === "claude";
+      ask = claude ? readAsk(lines, a.status === "blocked") : null;
+      this.liveMode = { addr: a.terminal, mode: claude ? screenMode(lines) : null,
+        model: claude ? screenModel(lines) : null };
       const at = lines.map((l, i) => (l.startsWith(PROMPT) ? i : -1)).filter((i) => i >= 0).pop();
       if (at >= 0) {
         const parts = [lines[at].slice(PROMPT.length)];
@@ -642,6 +714,13 @@ export default class Chat extends View {
         text = text ? `${text} ${landed}` : landed;
       }
       const waiting = a.status === "blocked" || Boolean(this.ask);
+      // A reply to the agent's own question goes in its "Type something." row: pick that, then type.
+      const ask = this.ask?.addr === a.terminal ? this.ask : null;
+      if (ask?.choice && ask.typed && text.trim()) {
+        await hc(["keys", a.terminal, String(ask.typed)]);
+        await new Promise((ok) => cx.timer.after(150, ok));
+        this.ask = null; this.hintAt = 0;
+      }
       const r = await hc(waiting ? ["send", "--force", a.terminal, text] : ["send", a.terminal, text]);
       if (r.code === 0) {
         this.drafts.delete(a.terminal);
@@ -668,7 +747,8 @@ export default class Chat extends View {
   publishMeta(a, log) {
     // The mode as the screen shows it now, over the log's, which is only written once per prompt.
     const screen = this.liveMode?.addr === a.terminal ? this.liveMode.mode : null;
-    const meta = { ...(log.meta ?? {}), ...(screen ? { mode: screen } : {}) };
+    const banner = this.liveMode?.addr === a.terminal ? this.liveMode.model : null;
+    const meta = { ...(log.meta?.model ? {} : banner ?? {}), ...(log.meta ?? {}), ...(screen ? { mode: screen } : {}) };
     if (!Object.keys(meta).length) return;
     const all = shared(META) ?? {};
     // Only this agent's own entry is written, and only when it moved: another window's chat is
@@ -799,6 +879,23 @@ export default class Chat extends View {
       .child(seg("seg-term", "Terminal", false, TERM));
   }
 
+  /** A conversation with nothing in it yet: the agent's logo, and under it the line the footer
+   *  would show (work-footer leaves itself blank while this does). */
+  empty(t, a) {
+    const logo = agentLogo(a, t, 120);
+    const line = agentLine(t, a, t.hover);
+    return v_flex().flex_1().min_h(0).items_center().justify_center().gap(18).px(24)
+      .when(Boolean(logo), (el) => el.child(logo))
+      .when(Boolean(line), (el) => el.child(div().text_size(12.8).child(line)));
+  }
+
+  /** Says which terminals the chat shows empty, for the footer; written only when it changes. */
+  markEmpty(addr, on) {
+    const was = shared(EMPTY) ?? [];
+    if (was.includes(addr) === on) return;
+    setShared(EMPTY, on ? [...was, addr] : was.filter((x) => x !== addr));
+  }
+
   middle(t, text, hint) {
     return v_flex().flex_1().min_h(0).items_center().justify_center().gap(6).px(24)
       .child(div().text_size(13).text_color(t.muted).child(text))
@@ -840,7 +937,7 @@ export default class Chat extends View {
     const offer = !typing && this.hint?.addr === this.showing ? this.hint.text : "";
     const ghost = typing ? "" : (offer || "Reply to the agent");
     const ask = this.ask?.addr === this.showing ? this.ask : null;
-    const req = ask ? this.request(ask) : {};
+    const req = ask && !ask.choice ? this.request(ask) : {};
     const cut = clip(req.code ?? "", this.askOpen);
     const option = (o) => h_flex().id(`ask-${o.n}`).h(28).px(10).gap(7).flex_none().items_center().rounded(8)
       .border_1().border_color(o.on ? t.accent : t.input).bg(o.on ? t.accent + "1a" : t.background)
@@ -850,6 +947,15 @@ export default class Chat extends View {
       .child(div().text_color(t.dim).child(String(o.n)))
       .max_w(column(this.width) - 40)
       .child(div().min_w(0).truncate().child(o.label));
+    // An answer to the agent's own question: its label, and what it means under it.
+    const choice = (o) => h_flex().id(`ask-${o.n}`).w_full().px(10).py(7).gap(9).items_start().rounded(8)
+      .border_1().border_color(o.on ? t.accent : t.input).bg(o.on ? t.accent + "1a" : t.background)
+      .cursor_pointer().hover((st) => st.bg(t.hover))
+      .on_click((_e, cx) => cx.spawn((cx) => this.answer(o.n, cx)))
+      .child(div().flex_none().text_size(body() * 0.85).text_color(t.dim).child(String(o.n)))
+      .child(v_flex().flex_1().min_w(0).gap(2)
+        .child(div().w_full().text_size(body() * 0.85).font_medium().text_color(t.foreground).child(o.label))
+        .when(Boolean(o.desc), (el) => el.child(div().w_full().text_size(body() * 0.78).text_color(t.muted).child(o.desc))));
     const use = div().id("chat-use").flex_none().self_center().px(8).h(22).flex().items_center().rounded(6)
       .bg(t.raised).text_size(body() * 0.8).text_color(t.muted).font_medium()
       .hover((st) => st.text_color(t.foreground))
@@ -892,8 +998,10 @@ export default class Chat extends View {
         .when(Boolean(ask.question), (e2) => e2.child(h_flex().w_full().gap(8).items_baseline()
           .child(div().flex_1().min_w(0).text_size(body() * 0.9).text_color(t.foreground).child(ask.question))
           .child(div().flex_none().text_size(body() * 0.7).text_color(t.dim)
-            .child(`Press ${ask.options[0].n}\u2013${ask.options[ask.options.length - 1].n} or Enter`))))
-        .child(h_flex().w_full().flex_wrap().gap(7).items_center().children(ask.options.map(option)))))
+            .child(`Press ${ask.options[0].n}\u2013${ask.options[ask.options.length - 1].n}${ask.typed ? ", or type an answer" : " or Enter"}`))))
+        .child(ask.choice
+          ? v_flex().w_full().gap(6).children(ask.options.map(choice))
+          : h_flex().w_full().flex_wrap().gap(7).items_center().children(ask.options.map(option)))))
       .child(v_flex().w_full().max_w(column(this.width)).px(12).py(8).gap(7).rounded(14)
         .bg(t.canvas).border_1().border_color(t.input)
         .when(Boolean(this.files.length), (el) => el.child(thumbs))
@@ -924,12 +1032,14 @@ export default class Chat extends View {
       ;
     if (!a) return root.child(this.middle(t, "No agent in this tab.",
       this.bootErr ?? "Start one in the terminal, or switch this tab to Terminal."));
-    if (a.app && a.app !== "claude-code") {
+    if (!this.kindOf(a)) {
       return root.child(this.middle(t, `${a.program?.name ?? a.app} keeps its own log.`, "This chat reads Claude Code conversations; use Terminal for this agent."));
     }
     const log = this.log(a);
+    const blank = log.waiting || (!log.err && !log.rows.length);
+    this.markEmpty(a.terminal, blank);
+    if (blank) return root.child(this.empty(t, a)).child(this.composer(t));
     if (log.err) return root.child(this.middle(t, log.err, log.path ?? "")).child(this.composer(t));
-    if (!log.rows.length) return root.child(this.middle(t, "Nothing in this conversation yet.", "")).child(this.composer(t));
     return root.child(v_flex().relative().flex_1().min_h(0)
       .child(this.feed(t, log, a))
       .child(v_flex().absolute().left_0().right_0().bottom_0().child(this.composer(t))));

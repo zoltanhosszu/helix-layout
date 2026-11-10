@@ -36,6 +36,10 @@ const ROW_RADIUS = 8;                     // every row in the list, so hover and
 const NAME_X = ROW_PX + AVATAR + NAME_GAP;
 const DOT_X = ROW_PX + (AVATAR - DOT) / 2;
 // Programs that are an agent even when they report no status (see lookRunning).
+// The quiet toast over Herdr's, when they differ; then the -edited copies Herdr made of it, which
+// are the quiet one each time (anything else in such a folder is left alone).
+const QUIET_TOASTS = `cmp -s "$0/spaces-favicon/quiet-toast.js" "$0/toast/main.js" || cp "$0/spaces-favicon/quiet-toast.js" "$0/toast/main.js"; `
+  + `for d in "$0"/toast-edited*; do [ -d "$d" ] && cmp -s "$d/main.js" "$0/spaces-favicon/quiet-toast.js" && rm -rf "$d"; done; exit 0`;
 const AGENT_RUN = /^(claude|codex|aider|pi|goose|amp|cursor-agent)$/;
 const LOOK_MS = 10000;   // how often a terminal that is no agent is asked about again
 const BUSY_MS = 2000;    // how often one that is has its title looked at again
@@ -155,6 +159,7 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
+    cx.spawn(() => this.quietToasts());
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -383,6 +388,16 @@ export default class Spaces extends View {
       && this.ordering.machines.every(name => machines().some(m => m.name === name && m.layout === "ready"));
   }
 
+  /** Banners are off in this setup (the sidebar already shows who needs you; sounds stay on), but
+   *  Herdr restores its own toast mod at every start. So the quiet one, kept here, goes back over
+   *  it — only when it differs — and the copies Herdr set aside go when they are that same file. */
+  async quietToasts() {
+    const mods = `${appHome()}/mods`;
+    try {
+      await exec("sh", ["-c", QUIET_TOASTS, mods]);
+    } catch { /* nothing to do it with: banners show until the next try */ }
+  }
+
   /** Herdr counts a terminal as an agent only when its program reports a status. A claude started
    *  by hand in a shell reports none, so herdr-core is asked what is in front of each terminal the
    *  list would otherwise pass over — one at a time, each answer kept for a while. */
@@ -408,7 +423,11 @@ export default class Spaces extends View {
       const t = JSON.parse(r.stdout || "{}");
       const fg = t.foreground ?? {};
       const argv0 = String((fg.argv ?? [])[0] ?? "").split("/").pop();
-      const called = [String(fg.name ?? ""), argv0].find((n) => AGENT_RUN.test(n)) ?? "";
+      // An agent written in JavaScript runs as node (or bun) on its script: Codex shows up as
+      // "node …/codex/bin/codex.js", so the script's own name is the program's.
+      const script = /^(node|bun|deno)$/.test(argv0)
+        ? String((fg.argv ?? []).slice(1).find((x) => !x.startsWith("-")) ?? "").split("/").pop().replace(/\.[cm]?js$/, "") : "";
+      const called = [String(fg.name ?? ""), argv0, script].find((n) => AGENT_RUN.test(n)) ?? "";
       agent = Boolean(called);
       program = called;
       working = agent && TITLE_SPIN.test(String(t.title ?? ""));

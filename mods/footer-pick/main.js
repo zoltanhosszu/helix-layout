@@ -4,7 +4,8 @@
 // the presses it takes are sent together and the screen is read once, to confirm; only when that
 // misses is it walked a press at a time, which teaches the order this agent really has.
 //
-// Props: { kind: "model" | "mode", terminal, current, currentMode (the mode the footer last saw), overlay }.
+// Props: { kind: "model" | "mode", terminal, current, currentMode (the mode the footer last saw),
+// effort (the model's, for the effort row under the models), overlay }.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -16,6 +17,9 @@ export const MODELS = [
   { id: "claude-haiku-5-5", label: "Haiku 5.5" },
   { id: "claude-fable-5-1", label: "Fable 5.1" },
 ];
+// "/effort <level>", Claude Code's own: how long the model thinks before it answers.
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const EFFORT_LABEL = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
 export const MODES = [
   { id: "default", label: "Ask" },
   { id: "acceptEdits", label: "Accept edits" },
@@ -56,6 +60,25 @@ export default class FooterPick extends View {
   async modeNow(t) {
     const r = await hc(["read", t, "--json"]);
     return screenMode(String(JSON.parse(r.stdout || "{}").text ?? "").split("\n"));
+  }
+
+  /** Sets the effort, and leaves the menu up so the model can be picked too. */
+  async effort(level, cx) {
+    const p = props() ?? {};
+    if (this.busy || !p.terminal) return;
+    this.busy = true;
+    this.note = "";
+    cx.notify();
+    try {
+      const r = await hc(["send", p.terminal, `/effort ${level}`]);
+      if (r.code !== 0) throw new Error((r.stderr ?? "").trim() || "The agent did not take it.");
+      this.chosenEffort = level;
+    } catch (e) {
+      this.note = String(e?.message ?? e);
+    } finally {
+      this.busy = false;
+      cx.notify();
+    }
   }
 
   async pick(choice, cx) {
@@ -127,6 +150,18 @@ export default class FooterPick extends View {
       .child(div().px(9).pt(4).pb(4).text_size(11).text_color(t.dim)
         .child(this.busy ? "Switching…" : p.kind === "model" ? "Model" : "Permission mode"))
       .children(list.map(row))
+      // Under the models, the effort they answer with, as a list of its own.
+      .when(p.kind === "model", (el) => {
+        const on = this.chosenEffort ?? p.effort;
+        const level = (lv) => h_flex().id(`effort-${lv}`).h(28).px(9).gap(8).items_center().rounded(6)
+          .cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => cx.spawn((cx) => this.effort(lv, cx)))
+          .child(div().w(12).flex_none().text_color(t.accent).child(lv === on ? "✓" : ""))
+          .child(div().flex_1().text_color(t.foreground).child(EFFORT_LABEL[lv]));
+        return el.child(div().h(1).mx(4).my(4).bg(t.border))
+          .child(div().px(9).pt(2).pb(4).text_size(11).text_color(t.dim).child("Effort"))
+          .children(EFFORTS.map(level));
+      })
       .when(Boolean(this.note), (el) => el.child(div().px(9).pt(4).text_size(11.5).text_color(t.blocked).child(this.note)));
   }
 }
