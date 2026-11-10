@@ -68,10 +68,13 @@ const SLACK = 1.04;
 const CODE_CH = 0.6, CODE_PAD = 8;   // an inline code span: monospace at CODE_FS, with its padding
 
 function textWidth(s, fs) {
+  s = String(s);
   let w = 0;
-  for (const ch of String(s)) {
-    const c = ch.codePointAt(0);
-    w += isWide(c) ? fs * 1000 : (c >= 32 && c <= 126 ? W[c - 32] : 600);
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 32 && c <= 126) w += W[c - 32];
+    else if (c >= 0xd800 && c <= 0xdbff) { w += 1000; i++; }   // an emoji or other astral pair
+    else w += isWide(c) ? 1000 : 600;
   }
   return w * SLACK * fs / 1000;
 }
@@ -103,6 +106,8 @@ export function markdownHeight(text, width, spans = null) {
   let h = 0;                    // blocks drawn at a known height: code, tables, gaps
   let para = null;              // the open paragraph, which markdown wraps as one
   let code = false, blank = true;
+  let table = false;            // the block just counted was a table
+  let item = -1;                // the nesting level of the list item just counted, -1 outside a list
 
   // Markdown joins the lines of a paragraph and wraps the result, so they are counted together:
   // counting each source line on its own made a hard-wrapped message many lines too tall.
@@ -128,19 +133,20 @@ export function markdownHeight(text, width, spans = null) {
       h += CODE_LH * Math.max(1, Math.ceil(textWidth(line, CODE_FS) / Math.max(1, width - 28)));
       continue;
     }
-    if (!line.trim()) { close(); if (!blank) h += 10; blank = true; continue; }
+    if (!line.trim()) { close(); if (!blank) h += table ? 14 : 10; blank = true; item = -1; table = false; continue; }
 
     // A table: a frame, then every row as tall as its tallest cell at an even column width.
     if (/^\s*\|/.test(line) && TABLE_SEP.test(lines[i + 1] ?? "")) {
       close();
+      if (h > 0) h += 4;          // a table stands a little further off than other blocks
       const rows = [cells(line)];
       let j = i + 2;
       while (j < lines.length && /^\s*\|/.test(lines[j])) rows.push(cells(lines[j++]));
-      const cols = Math.max(1, ...rows.map((r) => r.length));
-      const cw = Math.max(48, width / cols - 24);
-      for (const r of rows) h += 17 + CODE_LH * Math.max(1, ...r.map((c) => wrapped(c, cw, 13.5)));
-      h += 14;
+      const cw = tableColumns(rows, width);
+      for (const r of rows) h += 11 + LH * Math.max(1, ...r.map((c, k) => wrapped(c.replace(/\*\*|__/g, ""), cw[k] ?? cw[0], BODY)));
       i = j - 1;
+      item = -1;
+      table = true;
       blank = true;
       continue;
     }
@@ -153,14 +159,19 @@ export function markdownHeight(text, width, spans = null) {
       h += wrapped(line.slice(head[0].length), width, fs) * Math.round(fs * 1.6) + 10;
       continue;
     }
-    const item = /^(\s*)([-*+]|\d+\.)\s/.exec(line);
-    if (item) {
+    const bullet = /^(\s*)([-*+]|\d+\.)\s/.exec(line);
+    if (bullet) {
+      const level = bullet[1] ? Math.ceil(bullet[1].length / 2) : 0;
+      // Measured: items stand 4px apart, but a nested list starts right under its parent; and a
+      // list straight under a paragraph is a block of its own, set off like one.
+      if (para && item < 0) h += 10;
       close();
-      const level = item[1] ? Math.ceil(item[1].length / 2) : 0;
-      h += 4;
-      para = { text: line.slice(item[0].length), width: width - 22 * (1 + level), fs: BODY, lh: LH };
+      if (item >= 0 && level <= item) h += 4;
+      item = level;
+      para = { text: line.slice(bullet[0].length), width: width - 22 * (1 + level), fs: BODY, lh: LH };
       continue;
     }
+    if (!para) item = -1;
     const quote = /^>\s?/.test(line);
     if (para && !quote) {
       para.text += " " + line.trim();
@@ -185,12 +196,46 @@ const fence = (row) => "```" + (row.lang ?? "") + "\n" + (row.text ?? "") + "\n`
 
 const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
+/** How wide each column of a table draws. Measured: columns size to their content, not to even
+ *  shares — each gets its longest word, then the rest is shared out by how much more it wants. */
+function tableColumns(rows, width) {
+  const cols = Math.max(1, ...rows.map((r) => r.length));
+  const PAD = 8;
+  const most = Array(cols).fill(0), least = Array(cols).fill(0);
+  for (const r of rows) r.forEach((c, k) => {
+    const text = c.replace(/\*\*|__|`/g, "");
+    most[k] = Math.max(most[k], textWidth(text, BODY));
+    least[k] = Math.max(least[k], ...text.split(/\s+/).map((w) => textWidth(w, BODY)));
+  });
+  const room = Math.max(cols * 24, width - cols * PAD);
+  const want = most.reduce((a, b) => a + b, 0);
+  if (want <= room) return most.map((w) => w + 1);
+  const floor = least.reduce((a, b) => a + b, 0);
+  const extra = most.reduce((a, w, k) => a + (w - least[k]), 0) || 1;
+  return most.map((w, k) => Math.max(24, least[k] + Math.max(0, room - floor) * (w - least[k]) / extra));
+}
+
 /** "| a | b |" → ["a", "b"] */
 function cells(line) {
   return line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
 }
 
+// Measuring is the slow part of a redraw, and a long conversation has thousands of rows that do
+// not change, so each row's height is kept until its text, its column or its open state does.
+const measured = new Map();
+
 export function rowHeight(row, width, open = false) {
+  const key = `${row.k}|${row.id}|${width}|${open}`;
+  const sig = row.text ?? row.calls?.length ?? "";
+  const hit = measured.get(key);
+  if (hit && hit.sig === sig && hit.images === row.images) return hit.h;
+  if (measured.size > 20000) measured.clear();
+  const h = measure(row, width, open);
+  measured.set(key, { sig, images: row.images, h });
+  return h;
+}
+
+function measure(row, width, open) {
   switch (row.k) {
     // Mine sit in their own air: GAP above and GAP extra below doubles the space on both sides.
     case "user": return markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0);
