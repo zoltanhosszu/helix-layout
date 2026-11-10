@@ -215,15 +215,21 @@ function lane(width, child, end = false, room = 0) {
     .child(h_flex().w_full().max_w(width).when(end, (el) => el.justify_end()).child(child));
 }
 
-// What you typed keeps its line breaks: markdown would run single ones together, so each becomes
-// a hard break — outside code fences, where they already stand.
+// What you typed is shown as typed. Its line breaks stay: markdown would run single ones together,
+// so each becomes a hard break. And a "<" is only a character: markdown reads "<svg …>" as HTML
+// and drops it, which hid pasted markup entirely. Code — fenced, or between backticks — already
+// shows both as they are, so it is left alone.
+const literal = (line) => line.split(/(`+[^`]*`+)/).map((part, i) => (i % 2 ? part : part.replace(/</g, "\\<"))).join("");
+
 export function typedBreaks(text) {
   let fenced = false;
   return String(text ?? "").split("\n").map((l, i, all) => {
     const fence = /^\s*(```|~~~)/.test(l);
     if (fence) fenced = !fenced;
+    if (fenced || fence) return l;
     const next = all[i + 1];
-    return fenced || fence || next === undefined || !l.trim() || !next.trim() || /^\s*(```|~~~)/.test(next) ? l : `${l}\\`;
+    const shown = literal(l);
+    return next === undefined || !l.trim() || !next.trim() || /^\s*(```|~~~)/.test(next) ? shown : `${shown}\\`;
   }).join("\n");
 }
 
