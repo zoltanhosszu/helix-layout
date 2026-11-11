@@ -4,9 +4,7 @@
 // either way" — so the mod that draws them closes each one the moment it is posted. Sounds still
 // play; nothing else about notifications changes.
 //
-// Herdr owns mods/toast: every start files an edited copy as `mods/toast-edited` and puts its own
-// version back. This file is the source; the sidebar (spaces-favicon, quietToasts) copies it over
-// Herdr's whenever it loads and clears away the -edited copies, which are only ever this file.
+// The layout names this mod as its toast (`"toast": "quiet-toast"`), so Herdr's own stays as shipped.
 
 import { View, div } from "gpui-kit";
 import { props, closeOverlay } from "herdr";

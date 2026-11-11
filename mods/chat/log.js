@@ -102,8 +102,18 @@ def note(e, raw):
         if found:
             meta["effort"] = found[-1]
     t = e.get("type")
+    # Where the agent works now: an agent can move into a worktree while its terminal stays put.
+    c = e.get("cwd")
+    if isinstance(c, str) and c and t in ("user", "assistant"):
+        meta["cwd"] = c
     if t == "permission-mode":
         meta["mode"] = e.get("permissionMode") or meta.get("mode")
+        return True
+    # The pull request this conversation opened or was pointed at, which is the one Claude Code's
+    # own status line names, whatever branch the terminal happens to be on.
+    if t == "pr-link":
+        if isinstance(e.get("prNumber"), int) and e.get("prUrl"):
+            meta["pr"] = {"number": e["prNumber"], "url": e["prUrl"]}
         return True
     # Nothing in a log names the context window, so the most this conversation ever held stands
     # in for it: a compaction says how big it had grown, and the answers say it the rest of the
@@ -143,7 +153,7 @@ with open(path, "rb") as f:
         if len(raw) > MAX_LINE:
             continue
         if (b'"type":"user"' not in raw and b'"type":"assistant"' not in raw
-                and b'"turn_duration"' not in raw and b'"permission-mode"' not in raw
+                and b'"turn_duration"' not in raw and b'"permission-mode"' not in raw and b'"pr-link"' not in raw
                 and b'compact_boundary' not in raw and b'model to' not in raw and b'model as' not in raw
                 and b'effort level' not in raw):
             continue

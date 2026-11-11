@@ -416,7 +416,11 @@ export default class Chat extends View {
 
   async poll(cx) {
     if (this.busy) return;
-    if (Date.now() - this.lastPoll < (this.shown() ? POLL_MS : IDLE_MS)) return;
+    // A tab just switched to, or one whose agent is not known yet (a new tab still starting it),
+    // is looked at now and then often: the terminal it shows meanwhile is only standing in.
+    const tab = this.tab();
+    if (tab !== this.polledTab) { this.polledTab = tab; this.lastPoll = 0; }
+    if (Date.now() - this.lastPoll < (this.shown() || !this.agent() ? POLL_MS : IDLE_MS)) return;
     this.busy = true;
     this.lastPoll = Date.now();
     try {

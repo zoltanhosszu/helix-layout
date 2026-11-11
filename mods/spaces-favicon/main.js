@@ -29,17 +29,9 @@ const rowHeight = ({ tree }) => (tree ? 32 : 34);
 // One row's geometry, shared by a space and the agents under it: the name starts past the icon,
 // and an agent's dot sits centred under that icon with its name on the space's own text edge.
 const ROW_PX = 12, AVATAR = 18, NAME_GAP = 9, DOT = 6;
-const BADGE = 14;   // the "needs you" square, in the avatar's column
-const NEEDS_BG = "#2e1a28", NEEDS_HOVER = "#3b2133";   // a row waiting on you, and that row hovered
 const MACHINE_GAP = 20, GROUP_GAP = 10;   // between machines, and between the spaces under one
 const ROW_RADIUS = 8;                     // every row in the list, so hover and selection match
-const NAME_X = ROW_PX + AVATAR + NAME_GAP;
-const DOT_X = ROW_PX + (AVATAR - DOT) / 2;
 // Programs that are an agent even when they report no status (see lookRunning).
-// The quiet toast over Herdr's, when they differ; then the -edited copies Herdr made of it, which
-// are the quiet one each time (anything else in such a folder is left alone).
-const QUIET_TOASTS = `cmp -s "$0/spaces-favicon/quiet-toast.js" "$0/toast/main.js" || cp "$0/spaces-favicon/quiet-toast.js" "$0/toast/main.js"; `
-  + `for d in "$0"/toast-edited*; do [ -d "$d" ] && cmp -s "$d/main.js" "$0/spaces-favicon/quiet-toast.js" && rm -rf "$d"; done; exit 0`;
 const AGENT_RUN = /^(claude|codex|aider|pi|goose|amp|cursor-agent)$/;
 const LOOK_MS = 10000;   // how often a terminal that is no agent is asked about again
 const BUSY_MS = 2000;    // how often one that is has its title looked at again
@@ -55,13 +47,61 @@ const PROGRAMS = "chat.programs";
 // Agents whose finished turn has already been read in a chat half (see lookSeen). The work
 // header reads the same list, so the two agree on which dots are still worth showing.
 const SEEN = "chat.seen";
+// What the chat mod read from each agent's log, the pull request its conversation is linked to among it.
+const META = "chat.meta";
+const PR_MS = 60000;   // between asking GitHub about one branch's pull request
+// A machine's load for its row, asked of each in turn: CPU over all its cores (sampled from
+// /proc/stat on Linux, the processes' own share on macOS) and memory in use (Activity Monitor's
+// "memory used": app, wired and compressed), both in percent.
+const LOAD_MS = 5000;
+// A bar's fill, rounded with its track: overflow_hidden clips to the track's box, not its
+// corners, so the fill rounds its own left end, and its right end too once it reaches that far.
+const METER = 20, METER_R = 2;
+function meterFill(v, color) {
+  const w = Math.round(METER * Math.min(Math.max(v, 0), 100) / 100);
+  return div().absolute().left(0).top(0).bottom(0).w(w).bg(color)
+    .map((el) => (w >= METER - METER_R ? el.rounded(METER_R) : el.rounded_l(Math.min(METER_R, w / 2))));
+}
+const LOAD = `
+import json, os, subprocess, time
+os.environ["PATH"] = os.environ.get("PATH", "") + ":/usr/sbin:/usr/bin:/bin:/sbin"
+def run(*a):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=5).stdout
+    except Exception: return ""
+cpu = ram = None
+if os.path.exists("/proc/stat"):
+    def sample():
+        f = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+        return sum(f), f[3] + (f[4] if len(f) > 4 else 0)
+    t0, i0 = sample(); time.sleep(0.3); t1, i1 = sample()
+    cpu = 100 * (1 - (i1 - i0) / max(1, t1 - t0))
+    m = dict((l.split(":")[0], int(l.split()[1])) for l in open("/proc/meminfo"))
+    ram = 100 * (1 - m.get("MemAvailable", m["MemFree"]) / m["MemTotal"])
+else:
+    total = sum(float(x) for x in run("ps", "-A", "-o", "%cpu=").split() if x.replace(".", "", 1).isdigit())
+    cpu = total / (os.cpu_count() or 1)
+    vm, page = {}, 4096
+    for l in run("vm_stat").splitlines():
+        if "page size of" in l: page = int(l.split("page size of")[1].split()[0])
+        elif ":" in l:
+            k, v = l.split(":", 1)
+            v = v.strip().rstrip(".")
+            if v.isdigit(): vm[k.strip()] = int(v)
+    size = int(run("sysctl", "-n", "hw.memsize").strip() or 0)
+    used = vm.get("Pages active", 0) + vm.get("Pages wired down", 0) + vm.get("Pages occupied by compressor", 0)
+    if size: ram = 100 * used * page / size
+print(json.dumps({"cpu": round(min(cpu, 100)) if cpu is not None else None, "ram": round(min(ram, 100)) if ram is not None else None}))
+`;
 const RAIL_CELL = 32;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 // A tab has a folder of its own — tabs of one space often sit in different worktrees — so its
-// branch is looked up under its terminal's live folder, not the space's.
+// branch is looked up under its terminal's live folder, not the space's. An agent's own folder
+// wins over its terminal's: Claude Code can move into a worktree while the shell stays where it
+// started, and its log (read by the chat mod, published in chat.meta) says where it went.
 const tabWhere = (s, c, ps) => {
-  const cwd = ps.find((p) => p.tab === c.id && p.cwd)?.cwd;
+  const pane = ps.find((p) => p.tab === c.id && p.cwd);
+  const cwd = (shared("chat.meta") ?? {})[pane?.terminal ?? ""]?.cwd || pane?.cwd;
   return cwd ? JSON.stringify([s.machine ?? null, cwd]) : null;
 };
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
@@ -77,6 +117,64 @@ const SIDE = {
   idle: "#6d7385", unknown: "#4a5468",
 };
 const skin = () => ({ ...theme(), ...SIDE });
+
+// The expanded list follows the Figma sidebar (Playground › Herdr): white at three strengths for
+// text, hover and selection, a 24px icon column, and the design's own icons in ./icons — each one
+// colour, so each is drawn as a vector in that colour (an image of an SVG goes soft when scaled).
+const W05 = "#ffffff0d", W10 = "#ffffff1a", W50 = "#ffffff80";
+// The UI's "SF Pro" is the variable font, whose semibold draws as bold here; the Display family
+// has a real Semibold file, which is what the design's semibold names want.
+const strong = (el) => el.font_family("SF Pro Display").font_semibold();
+const ICON = 24, PAD = 16, GAP = 12, SECTION = 8;
+const icon = (name) => `mods/spaces-favicon/icons/${name}.svg`;
+// The icons carry their own 50% opacity; tinting them white keeps it.
+const glyphIcon = (name) => svg(icon(name)).size(ICON).flex_none().text_color("#ffffff");
+const iconBox = () => h_flex().relative().size(ICON).flex_none().items_center().justify_center();
+// A small button in the icon column, 32px to hit and lit across all of it under the pointer. Its
+// extra 4px on each side is taken back with negative margins, so the row it sits in keeps the
+// 24px icon column's size.
+function target(id, glyph) {
+  return h_flex().id(id).w(ICON + 8).h(ICON + 8).mx(-4).my(-4).flex_none().rounded(6)
+    .items_center().justify_center().cursor_pointer().hover((st) => st.bg(W10))
+    .child(glyph);
+}
+// A chevron lights up under the pointer the way the + does.
+const chevron = (id, open) => target(id,
+  svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(16).text_color(W50));
+
+// An agent's logo: the layout's own (mods/chat/logos, the same ones the header and the chat draw),
+// else the program's own icon or the app's. Codex's cloud is drawn white on this sidebar.
+const LOGOS = { "claude-code": ["claude", "#d97757"], claude: ["claude", "#d97757"], codex: ["codex", "#ffffff"],
+  cursor: ["cursor", "#ffffff"], "cursor-agent": ["cursor", "#ffffff"] };
+const ICON_FOR = { amp: "amp", pi: "pi", opencode: "opencode" };
+function agentLogo(p, probed, t) {
+  const key = p?.app ?? probed ?? "";
+  const given = LOGOS[key];
+  // Cursor's mark is not square: the design sets it 4.7px in and 3.3px down in its 24px box.
+  if (given?.[0] === "cursor") return iconBox().child(svg(icon("cursor")).w(15.27).h(17.41).absolute().left(4.73).top(3.34).text_color(given[1]));
+  if (given) return svg(`mods/chat/logos/${given[0]}.svg`).size(ICON).flex_none().text_color(given[1]);
+  const own = p?.program?.icon;
+  if (own) return p.program.tint ? svg(own).size(20).flex_none().text_color(t.foreground) : image(own).w(20).h(20).flex_none();
+  return ICON_FOR[key] ? svg(`icons/${ICON_FOR[key]}.svg`).size(20).flex_none().text_color(t.foreground) : null;
+}
+
+// An agent's status at the end of its row, a 16px mark in a 24px box: turning while it works, red
+// while it waits on you, blue once it is done; nothing while it is idle.
+const STATUS = { working: ["spinner", "#f7ac35"], blocked: ["needs-you", "#ec3232"], done: ["done", "#329bec"] };
+function statusMark(status) {
+  const s = STATUS[status];
+  if (!s) return null;
+  const mark = svg(icon(s[0])).size(16).text_color(s[1]);
+  return iconBox().child(status === "working" ? mark.spin(900) : mark);
+}
+
+/** The + on a hovered machine or space: half-white, on a faint square while the pointer is on it.
+ *  The press stops here, so it neither starts dragging the row nor selects it. */
+function plusButton(id, tip, action) {
+  return target(id, glyphIcon("plus")).tooltip(tip)
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => { cx.stop_propagation(); action(cx); });
+}
 
 
 // A space that is a web app wears its own favicon in the list. The file is looked for in the
@@ -159,7 +257,6 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
-    cx.spawn(() => this.quietToasts());
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -187,6 +284,7 @@ export default class Spaces extends View {
     this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
     for (const state of Object.values(this.reconnecting)) state.busy = false;
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
+    this.foldedSpaces = new Set(JSON.parse(localStorage.getItem("spaces.folded") ?? "[]"));
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // One folder at a time, and each one only once: a space keeps its icon until it moves.
@@ -202,6 +300,75 @@ export default class Spaces extends View {
     // `git status` walks the whole tree, on another machine a process there:
     // only when its answer could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
+    this.load = {};          // machine ("" here) -> { cpu, ram, at }
+    cx.timer.every(1000, (cx) => cx.spawn((cx) => this.lookLoad(cx)));
+    this.prs = {};           // where() + branch -> { at, number }: the branch's pull request, if any
+    cx.timer.every(2000, (cx) => cx.spawn((cx) => this.lookPr(cx)));
+  }
+
+  /** One machine at a time, the one asked longest ago; only machines that are connected. */
+  async lookLoad(cx) {
+    if (this.loadBusy) return;
+    const names = ["", ...machines().filter((m) => m.name && m.layout === "ready").map((m) => m.name)];
+    const due = names.filter((n) => Date.now() - (this.load[n]?.at ?? 0) >= LOAD_MS)
+      .sort((a, b) => (this.load[a]?.at ?? 0) - (this.load[b]?.at ?? 0))[0];
+    if (due === undefined) return;
+    this.loadBusy = true;
+    const was = this.load[due];
+    this.load[due] = { ...was, at: Date.now() };
+    try {
+      const r = await exec("python3", ["-c", LOAD], { on: due || undefined, timeout: 10000 });
+      const got = r.code === 0 ? JSON.parse(r.stdout || "{}") : {};
+      this.load[due] = { cpu: got.cpu ?? null, ram: got.ram ?? null, at: Date.now() };
+      if (got.cpu !== was?.cpu || got.ram !== was?.ram) cx.notify();
+    } catch { /* the machine is away: keep what it showed */ }
+    this.loadBusy = false;
+  }
+
+  /** CPU and MEM as two small bars, each filled to its share: green, amber past 70%, red past 90%. */
+  loadMeter(m) {
+    const l = this.load[m ?? ""];
+    if (l?.cpu == null && l?.ram == null) return null;
+    const fill = (v) => (v >= 90 ? "#ec4a3b" : v >= 70 ? "#eca83b" : "#53a01c");
+    const bar = (label, v) => h_flex().flex_none().gap(4).items_center()
+      .child(div().text_size(12).text_color(W50).child(label))
+      .child(div().relative().w(METER).h(8).rounded(METER_R).bg(W10)
+        .when(Math.round(METER * v / 100) > 0, (el) => el.child(meterFill(v, fill(v)))));
+    return h_flex().flex_none().gap(GAP).items_center()
+      .when(l.cpu != null, (el) => el.child(bar("CPU", l.cpu)))
+      .when(l.ram != null, (el) => el.child(bar("MEM", l.ram)));
+  }
+
+  /** The pull request an agent's row names: the one its conversation is linked to, as Claude
+   *  Code's status line shows it, else the one GitHub has for the branch. */
+  prFor(term, where, git) {
+    const linked = (shared(META) ?? {})[term ?? ""]?.pr?.number;
+    if (linked) return linked;
+    return git?.branch ? this.prs[`${where}|${git.branch}`]?.number ?? null : null;
+  }
+
+  /** One branch at a time, each once a minute: `gh` is a network call, on another machine a process there. */
+  async lookPr(cx) {
+    if (this.prBusy) return;
+    const ps = panes();
+    for (const s of spaces()) for (const c of s.tabs ?? []) {
+      const where = tabWhere(s, c, ps);
+      const git = this.git[where ?? ""];
+      if (!git?.branch) continue;
+      const key = `${where}|${git.branch}`;
+      if (Date.now() - (this.prs[key]?.at ?? 0) < PR_MS) continue;
+      this.prBusy = true;
+      const [on, cwd] = JSON.parse(where);
+      let number = this.prs[key]?.number ?? null;
+      try {
+        const r = await exec("gh", ["pr", "view", "--json", "number"], { cwd, on });
+        number = r.code === 0 ? JSON.parse(r.stdout || "{}").number ?? null : null;
+      } catch { /* the machine is away: keep what it showed */ }
+      this.prs[key] = { at: Date.now(), number };
+      this.prBusy = false;
+      cx.notify();
+      return;
+    }
   }
 
   checkNew(cx) {
@@ -388,16 +555,6 @@ export default class Spaces extends View {
       && this.ordering.machines.every(name => machines().some(m => m.name === name && m.layout === "ready"));
   }
 
-  /** Banners are off in this setup (the sidebar already shows who needs you; sounds stay on), but
-   *  Herdr restores its own toast mod at every start. So the quiet one, kept here, goes back over
-   *  it — only when it differs — and the copies Herdr set aside go when they are that same file. */
-  async quietToasts() {
-    const mods = `${appHome()}/mods`;
-    try {
-      await exec("sh", ["-c", QUIET_TOASTS, mods]);
-    } catch { /* nothing to do it with: banners show until the next try */ }
-  }
-
   /** Herdr counts a terminal as an agent only when its program reports a status. A claude started
    *  by hand in a shell reports none, so herdr-core is asked what is in front of each terminal the
    *  list would otherwise pass over — one at a time, each answer kept for a while. */
@@ -496,9 +653,8 @@ export default class Spaces extends View {
     return ["blocked", "done", "working", "idle"].find((s) => here.includes(s)) ?? w.status;
   }
 
-  /** Every tab of a space, drawn under it and pulled in from the left: an agent's conversation and
-   *  a plain terminal alike, which is what the tab bar used to show. An agent is marked by its
-   *  status as a coloured dot; a terminal by its own glyph. */
+  /** Every tab of a space, drawn under it: an agent's conversation as its logo, its name over its
+   *  branch, and its status at the end; a plain terminal by its own glyph on one line. */
   tabRows(w, t) {
     const here = focused()?.tab ?? null;
     const list = agents();
@@ -510,27 +666,16 @@ export default class Spaces extends View {
       const term = ps.find((p) => p.tab === c.id && p.terminal)?.terminal ?? null;
       const status = this.seenDone(agent)
         ?? (probed && (shared(WORKING) ?? []).includes(term) ? "working" : null);
-      // A working agent turns instead of sitting there, the same spinner the window header shows.
-      const mark = status === "working"
-        ? svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)
-        : status === "blocked"
-          // Waiting on you: a white "!" on a red square, its corners rounded like the favicons'
-          // (5 on 18, kept in proportion at this size).
-          ? h_flex().size(BADGE).flex_none().items_center().justify_center()
-            .rounded(Math.round(BADGE * 5 / AVATAR)).bg(t.blocked)
-            .text_size(BADGE * 0.72).font_bold().text_color("#ffffff").child("!")
-        : agent || probed
-          ? div().size(DOT).flex_none().rounded(DOT / 2).bg(tone(t, status ?? "unknown"))
-          : svg("mods/workspace-chrome/terminal.svg").size(11).flex_none().text_color(t.dim);
-      const quiet = !on && !agent?.status;
       const git = this.git[tabWhere(w, c, ps) ?? ""] ?? null;
-      return h_flex().id(`space-tab-${c.id}`).h(30).pl(ROW_PX).pr(ROW_PX).gap(NAME_GAP)
-        .items_center().rounded(ROW_RADIUS)
-        .cursor_pointer()
-        // Waiting on you, the row says so too, whether or not it is the one shown; hovering it
-        // lifts the same red a little rather than turning it navy.
-        .when(status !== "blocked", (el) => el.hover((st) => st.bg(t.hover)).when(on, (e2) => e2.bg(t.selected)))
-        .when(status === "blocked", (el) => el.bg(NEEDS_BG).hover((st) => st.bg(NEEDS_HOVER)))
+      const pane = ps.find((p) => p.tab === c.id && p.terminal);
+      const logo = agent || probed ? agentLogo(pane, this.running[term]?.program, t) : null;
+      const lead = logo ?? iconBox().child(svg("mods/workspace-chrome/terminal.svg").size(16).text_color(W50));
+      const twoLine = Boolean((agent || probed) && git);
+      const end = statusMark(status);
+      return h_flex().id(`space-tab-${c.id}`).h(twoLine ? 61 : 40).flex_none().px(PAD).gap(GAP)
+        .items_center().rounded(ROW_RADIUS).cursor_pointer()
+        .when(on, (el) => el.bg(W10))
+        .when(!on, (el) => el.hover((st) => st.bg(W05)))
         // The same menu the tab bar opened on a tab: Rename, Close, and the rest.
         .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260,
           props: { tab: "tab", target: { id: c.id, space: w.id } } }))
@@ -538,33 +683,24 @@ export default class Spaces extends View {
           if (!w.active) run("space.select", { id: w.id });
           run("tab.select", { id: c.id });
         })
-        // The mark sits in the avatar's own column, so a dot, a spinner and a terminal's glyph
-        // all leave the name on the same edge.
-        .child(h_flex().w(AVATAR).flex_none().items_center().justify_center().child(mark))
-        .child(div().flex_shrink(0).max_w(150).truncate().text_size(14)
-          .text_color(quiet ? t.muted : t.foreground)
-          .child(c.name))
-        .child(git ? this.gitTail(git, c.name, t) : div().flex_1());
+        .child(lead)
+        .child(v_flex().flex_1().min_w(0).text_color("#ffffff")
+          .child(div().h(24).truncate().text_size(16).child(c.name))
+          .when(twoLine, (el) => el.child(this.branchLine(git, t, this.prFor(term, tabWhere(w, c, ps), git)))))
+        .when(Boolean(end), (el) => el.child(end));
     });
   }
 
-  /** The + at the end of a space's row: Herdr's own new menu (Terminal, the agents it knows, a
-   *  space, a worktree), the one the + at the top opens. That menu makes things in the selected
-   *  space, so this selects its space first and opens the menu a beat later, once that has landed.
-   *  The press stops here, so it neither starts dragging the row nor selects it on release. */
-  newButton(w, t) {
-    return h_flex().id(`space-new-${w.id}`).size(22).flex_none().items_center().justify_center()
-      .rounded(6).text_color(t.dim).cursor_pointer()
-      .hover((st) => st.bg(t.hover).text_color(t.foreground))
-      .tooltip("New tab")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        const open = () => openOverlay({ mod: "new-menu-installed", kind: "popup", width: 250, height: 512, at: "pointer" });
-        if (w.active) return open();
-        run("space.select", { id: w.id });
-        cx.timer.after(80, open);
-      })
-      .child(svg("mods/chrome-plain/plus.svg").size(13));
+  /** The + on a hovered space: Herdr's own new menu (Terminal, the agents it knows, a space, a
+   *  worktree). That menu makes things in the selected space, so this selects its space first and
+   *  opens the menu a beat later, once that has landed. */
+  newButton(w) {
+    return plusButton(`space-new-${w.id}`, "New tab", (cx) => {
+      const open = () => openOverlay({ mod: "new-menu-installed", kind: "popup", width: 250, height: 512, at: "pointer" });
+      if (w.active) return open();
+      run("space.select", { id: w.id });
+      cx.timer.after(80, open);
+    });
   }
 
 
@@ -619,7 +755,7 @@ export default class Spaces extends View {
     const rows = this.ordered();
     const draw = (r) => {
       const space = collapsed ? this.compact(r, t) : this.row(r, t);
-      const mine = collapsed ? [] : this.tabRows(r.w, t);
+      const mine = collapsed || this.foldedSpaces.has(r.w.id) ? [] : this.tabRows(r.w, t);
       return mine.length ? v_flex().flex_none().child(space).children(mine) : space;
     };
     // The agents list used to set this; without it agent.next and agent.prev lose their order.
@@ -631,7 +767,14 @@ export default class Spaces extends View {
         || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(32).flex_none().px(collapsed ? 0 : 12).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
-    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
+    // Expanded, a machine is a section of its own: its row, then its spaces 8px apart, padded 8px
+    // and closed by a hairline across the sidebar.
+    const section = (items) => v_flex().flex_none().p(SECTION).border_b(1).border_color(W10).children(items);
+    const spacedOut = (list) => list.map((r, i) => (i === 0 ? draw(r) : draw(r).mt(SECTION)));
+    if (!remote.length) {
+      if (loading(null) && !rows.length) return [loadingRow(null)];
+      return collapsed ? rows.map(draw) : [section(spacedOut(rows))];
+    }
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
@@ -640,18 +783,20 @@ export default class Spaces extends View {
       const connected = !m || machine?.state === "connected";
       const rebuilt = this.rebuilt(machine) || !!repair;
       const folded = this.folded.has(m);
-      const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(collapsed ? 13 : 16).flex_none();
+      const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none();
       // Expanded, the machine's icon fills the avatar column the spaces under it use, so its name
-      // starts on their text edge, with the connection dot laid over its corner — ringed in the
+      // starts on their text edge, with a dot laid over its corner while it is not connected — ringed in the
       // sidebar's own color to sit cleanly on it. Hovered, the slot shows the fold chevron instead.
       const hovered = this.overMachine === (m ?? "");
+      // Connected is the usual case and says nothing; a dot shows only when it is anything else.
+      const off = /connect/.test(machine?.state ?? "") ? t.working : t.dim;
       const dot = div().absolute().right(-2).bottom(-2).size(10).rounded(5)
-        .border_2().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
+        .border_2().border_color(t.chrome).bg(off);
       const slot = h_flex().relative().w(AVATAR).h(AVATAR).flex_none().items_center().justify_center()
         .when(hovered, (el) => el.text_color(t.foreground)
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(12)))
-        .when(!hovered, (el) => el.child(icon).child(dot));
-      const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
+        .when(!hovered, (el) => el.child(icon).when(!connected, (e2) => e2.child(dot)));
+      const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(off);
       const head = h_flex().id(`machine-${m ?? "local"}`).h(30).flex_none().px(collapsed ? 0 : ROW_PX).gap(collapsed ? 7 : NAME_GAP).items_center().text_size(12).text_color(t.dim)
         .when(!collapsed, el => el.rounded(ROW_RADIUS)
           .on_hover((on, cx) => {
@@ -668,7 +813,7 @@ export default class Spaces extends View {
           cx.notify();
         })
         .when(!collapsed, el => el.child(slot))
-        .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
+        .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(!connected, el => el.child(badge))))
         .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
           .when(!connected && !rebuilt, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
@@ -689,7 +834,43 @@ export default class Spaces extends View {
           .child(h_flex().w(AVATAR).flex_none().items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(12)))
           .child("New"));
-      if (!collapsed && rebuilt) return [head];
+      if (!collapsed) {
+        // The machine's row: its icon, its name in half-white, a chevron in the icon's place while
+        // hovered or folded, and while hovered a + for a new space on it. Connected says nothing; any other state puts
+        // a dot on the icon's corner.
+        const kind = !m ? "laptop" : /mac-?mini/i.test(m) ? "mac-mini" : "server";
+        const mark = iconBox().child(glyphIcon(kind))
+          .when(!connected, (el) => el.child(div().absolute().right(-2).bottom(-2).size(10).rounded(5)
+            .border_2().border_color(t.chrome).bg(off)));
+        const row = h_flex().id(`machine-${m ?? "local"}`).h(40).flex_none().px(PAD).gap(GAP).items_center()
+          .rounded(ROW_RADIUS)
+          .on_hover((on, cx) => {
+            if (on === hovered) return;
+            this.overMachine = on ? (m ?? "") : null;
+            cx.notify();
+          })
+          // Only the chevron folds the machine; its name is not a button.
+          .child(hovered || folded ? chevron(`machine-chevron-${m ?? "local"}`, !folded)
+            .on_click((_e, cx) => {
+              folded ? this.folded.delete(m) : this.folded.add(m);
+              localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+              cx.notify();
+            }) : mark)
+          .child(div().flex_1().min_w(0).truncate().text_size(14).map(strong).text_color(W50).child(m ?? "This computer"))
+          .when(!connected && !rebuilt, (el) => el.child(div().flex_none().text_size(12).text_color(W50)
+            .child((machine?.state ?? "asleep").replace(/_/g, " "))))
+          .when(rebuilt, (el) => el.child(h_flex().flex_none().gap(3).items_center().text_size(12).text_color(W50)
+            .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
+            .child(div().id(`machine-connect-${m}`).text_color(repair?.error ? t.blocked : "#ffffff")
+              .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
+              .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
+              .child(repair?.busy ? "Connecting…" : "Connect"))))
+          .when(connected && !rebuilt, (el) => { const meter = this.loadMeter(m); return meter ? el.child(meter) : el; })
+          .when(hovered && connected, (el) => el.child(plusButton(`machine-new-${m ?? "local"}`,
+            `New space on ${m ?? "this computer"}`, () => run("space.new", { machine: m ?? "" }))));
+        if (rebuilt || folded) return [section([row])];
+        return [section([row, ...(mine.length ? spacedOut(mine) : loading(m) ? [loadingRow(m)] : [])])];
+      }
       const cell = collapsed ? railCell : (el) => el;
       // Air between the machines, and less of it between the spaces inside one. The first of each
       // takes none: the space belongs above the group, not inside it.
@@ -708,24 +889,16 @@ export default class Spaces extends View {
     });
   }
 
-  // After a tab's name, the branch it is on ("spike \u21912 \u21931") \u2014 a tab is where the branch
-  // lives, since two tabs of one space can sit in different worktrees. It goes when the tab's name
-  // already says it, and master/main go: nearly every space is on one.
-  gitTail(g, name, t) {
-    const raw = g.branch ?? "detached";
-    const where = raw.toLowerCase() === name.toLowerCase() || raw === "master" || raw === "main" ? "" : raw;
-    return h_flex()
-      .flex_1()
-      .min_w(0)
-      .gap(5)
-      .justify_end()
-      .items_center()
-      .text_size(14)
-      .text_color(t.dim)
-      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
+  /** The second line of an agent's row: its pull request if it has one, its branch, main and
+   *  master included, and how far it is ahead of or behind its upstream. */
+  branchLine(g, t, pr) {
+    return h_flex().h(21).min_w(0).gap(5).items_center().text_size(14).text_color(W50)
+      .when(Boolean(pr), (el) => el.child(div().flex_none().child(`#${pr} \u2022`)))
+      .child(div().min_w(0).truncate().child(g.branch ?? "detached"))
       .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
+
 
   /** Looks for one space's favicon, copies it in, and remembers the answer ("" for none). */
   async lookIcon(folder, machine, cx) {
@@ -776,17 +949,40 @@ export default class Spaces extends View {
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
-    const icon = this.icons[`${w.machine ?? ""}|${place(w, panes())}`] || "";
-    return v_flex()
+    const favicon = this.icons[`${w.machine ?? ""}|${place(w, panes())}`] || "";
+    const hovered = this.overSpace === w.id;
+    const folded = this.foldedSpaces.has(w.id);
+    // Hovered or folded, the avatar gives way to the chevron that folds the space's tabs away.
+    const avatar = tree
+      ? iconBox().child(svg("mods/workspace-chrome/branch.svg").size(16).text_color(W50))
+      : favicon
+        ? h_flex().size(ICON).flex_none().rounded(6).overflow_hidden().child(image(favicon).size(ICON).rounded(6))
+        : h_flex().size(ICON).flex_none().rounded(6).bg(fill).items_center().justify_center()
+          .text_size(13).map(strong).text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?");
+    const fold = chevron(`space-chevron-${w.id}`, !folded)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        folded ? this.foldedSpaces.delete(w.id) : this.foldedSpaces.add(w.id);
+        localStorage.setItem("spaces.folded", JSON.stringify([...this.foldedSpaces]));
+        cx.notify();
+      });
+    return h_flex()
       .relative()
       .id(`space-${w.id}`)
-      .px(ROW_PX)
-      .h(rowHeight({ tree }))
+      .h(40)
       .flex_none()
-      .justify_center()
+      .px(PAD)
+      .gap(GAP)
+      .items_center()
       .rounded(ROW_RADIUS)
-      .when(on, (el) => el.bg(t.selected))
-      .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(Boolean(tree), (el) => el.pl(PAD + 22))
+      .when(on, (el) => el.bg(W10))
+      .on_hover((over, cx) => {
+        if (over === (this.overSpace === w.id)) return;
+        this.overSpace = over ? w.id : null;
+        cx.notify();
+      })
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
         div().absolute().left(0).right(0).h(2).bg(t.accent)
@@ -817,18 +1013,10 @@ export default class Spaces extends View {
         cx.notify();
       })
       .on_mouse_down("right", () => this.menu(w))
-      .child(
-        h_flex()
-          .gap(NAME_GAP)
-          .items_center()
-          .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
-          .when(!tree && Boolean(icon), el => el.child(h_flex().size(AVATAR).flex_none().rounded(5).overflow_hidden().child(image(icon).size(AVATAR).rounded(5))))
-          .when(!tree && !icon, el => el.child(h_flex().size(AVATAR).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
-          .child(div().flex_shrink(0).max_w(150).truncate().font_semibold().text_color(t.foreground).child(w.name))
-          // No folder after the name: the branch each tab is on says where it is.
-          .child(div().flex_1())
-          .child(this.newButton(w, t)),
-      );
+      // Folded, the chevron stays: it says the space's tabs are tucked away.
+      .child((hovered || folded) && !tree ? fold : avatar)
+      .child(div().flex_1().min_w(0).truncate().text_size(16).map(strong).text_color("#ffffff").child(w.name))
+      .when(hovered, (el) => el.child(this.newButton(w)));
   }
 
   compact({ w, i }, t) {
@@ -863,7 +1051,7 @@ export default class Spaces extends View {
     }
     if (changed) setShared("space.colors", kept);
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 10).pb(16).overflow_y_scrollbar().mode("always")
+      .child(v_flex().flex_1().min_h(0).pb(16).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
         .children(this.grouped(t, collapsed)));
   }

@@ -10,15 +10,22 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   exact command, or a multiple-choice question with each option's description — answered with 1–9,
   Enter, or (for a question) a typed reply. An empty conversation shows the agent's logo with the
   footer's line under it. The logos are in `mods/chat/logos`.
-- `mods/work-header` — the window header: the agent's status, name and folder, Files and Changes,
-  the branch's pull request, a dev server it started, and the Chat | Terminal switch.
+- `mods/work-header` — the window header: the agent's name, Files and Changes, its pull request
+  (the one Claude Code linked to the conversation, else the branch's), a dev server it started, and
+  the Chat | Terminal switch.
 - `mods/pane-chat` — the pane header (a clone of Herdr's `pane`), for the Terminal half's splits.
-- `mods/spaces-favicon` — the spaces list (a clone of Herdr's `spaces`): each web app's favicon, the
-  tabs under their space with the branch each one is on, and a "done" read in the chat counted as seen.
-  It also keeps in-app banners off (sounds stay): Herdr restores its `toast` mod at every start, so
-  this copies `quiet-toast.js` back over it whenever it loads.
-- `mods/chrome-plain` — the sidebar's top and footer (a clone of Herdr's `workspace-chrome`), without
-  the brand badge, Add machine or the sidebar toggle. It and the spaces list wear the sidebar's own
+- `mods/spaces-favicon` — the spaces list (a clone of Herdr's `spaces`), grouped by machine: each
+  machine's CPU and memory load, each web app's favicon, and the tabs under their space with the
+  agent's logo, its pull request and branch (where the agent works, which can be a worktree its
+  terminal never moved to), and its status. A "done" read in the chat counts as seen. Its icons are
+  in `icons/`.
+- `mods/dev-servers` — the dev servers running on every machine, under the spaces: a process of
+  yours listening on a port that answers HTTP, started from a folder under your home. Each row
+  names its project and branch and opens at the machine's Tailscale address (Tailscale Serve's,
+  when it publishes the port); Basecamp opens at an account, past Launchpad's sign-in.
+- `mods/quiet-toast` — keeps in-app banners off (sounds stay); the layout names it as its `toast`.
+- `mods/chrome-plain` — the sidebar's top (a clone of Herdr's `workspace-chrome`): search and
+  settings, without the brand badge, Add machine or the sidebar toggle. It and the spaces list wear the sidebar's own
   dark palette, so the theme dresses only the rest of the window.
 - `mods/work-footer` — the line under the conversation: agent, model with its effort, and
   permission mode, all read from the session log by the chat. The model and the mode open
@@ -27,6 +34,7 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   kept identical in `mods/chat` too, since a mod cannot import from another's folder.
 - `mods/new-menu-installed` — Herdr's new menu (the + buttons), listing only installed agents.
 - `keys.json` — the key bindings, including `cmd-k` for the agent's suggested reply.
+- `programs.json` — runs Codex as plain `codex`: the `--no-daemon` Herdr adds is refused by current Codex.
 
 The `.d.ts` and `jsconfig.json` files Herdr writes into every mod folder are left out; it puts them
 back on its own.
@@ -37,6 +45,7 @@ back on its own.
 cp -R layouts/. ~/.config/herdr-app/layouts/
 cp -R mods/.    ~/.config/herdr-app/mods/
 cp keys.json    ~/.config/herdr-app/keys.json   # replaces your bindings; merge by hand if you have your own
+cp programs.json ~/.config/herdr-app/programs.json
 herdr-app do layout.switch --name Helix
 ```
 

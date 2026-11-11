@@ -27,6 +27,7 @@ const SEEN = "chat.seen";           // agents whose finished turn has been read 
 const WORKING = "chat.working";     // statusless agents mid-turn, read off their screen by that list
 const PR_MS = 60000;                // between asking GitHub about the branch's pull request
 const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
+const META = "chat.meta";          // terminal → what its log says, the linked pull request among it
 const PROGRAMS = "chat.programs";  // terminal → program found running there, for one that reports nothing
 // The icon for an agent Herdr's program table does not name: by what Herdr calls it, or by the
 // program the spaces list found. Each is one of Herdr's own icons (icons/<name>.svg).
@@ -99,11 +100,14 @@ export default class Header extends View {
     return (shared(RUNNING) ?? []).includes(p.terminal);
   }
 
-  /** The pull request for the pane's branch, from the checkout itself. */
+  /** The pull request the header offers: the one the agent's conversation is linked to, which is
+   *  the one Claude Code's own status line names (published by the chat mod with the rest of what
+   *  its log says), else the one for the pane's branch, from the checkout itself. */
   async checkPr(cx) {
     const p = this.pane();
-    const key = `${p?.cwd ?? ""}|${p?.branch ?? ""}`;
-    if (!p?.cwd || !p?.branch) {
+    const linked = (shared(META) ?? {})[p?.terminal ?? ""]?.pr?.url ?? "";
+    const key = `${p?.cwd ?? ""}|${p?.branch ?? ""}|${linked}`;
+    if (!p?.cwd || (!p?.branch && !linked)) {
       if (this.pr) { this.pr = null; cx.notify(); }
       return;
     }
@@ -112,7 +116,7 @@ export default class Header extends View {
     this.prAt = Date.now();
     let pr = null;
     try {
-      const r = await exec("gh", ["pr", "view", "--json", "url,number,title,state,isDraft"],
+      const r = await exec("gh", ["pr", "view", ...(linked ? [linked] : []), "--json", "url,number,title,state,isDraft"],
         { cwd: p.cwd, on: machineOf(p.terminal) });
       const d = r.code === 0 ? JSON.parse(r.stdout || "{}") : {};
       if (d.url) {
@@ -120,6 +124,9 @@ export default class Header extends View {
                state: d.isDraft ? "DRAFT" : String(d.state ?? "").toUpperCase() };
       }
     } catch { /* no gh, no GitHub remote, or no pull request for this branch */ }
+    // A linked one is offered even when GitHub can't be asked about it, as Claude Code does.
+    const link = (shared(META) ?? {})[p.terminal ?? ""]?.pr;
+    if (!pr && linked && link) pr = { url: link.url, number: link.number, title: "", state: "" };
     if (JSON.stringify(pr) !== JSON.stringify(this.pr)) { this.pr = pr; cx.notify(); }
   }
 
@@ -153,15 +160,15 @@ export default class Header extends View {
 
   segmented(t) {
     const on = this.stackChild() === CHAT;
-    const seg = (id, label, active, child) => div().id(id).px(8).h(22).flex().items_center().rounded(5)
-      .text_size(12).font_medium()
+    // At the sidebar's 16px, in the Display family's real Medium like the name beside it.
+    const seg = (id, label, active, child) => div().id(id).px(12).h(30).flex().items_center().rounded(6)
+      .text_size(16).font_family("SF Pro Display").font_medium()
       .bg(active ? t.background : "#00000000").text_color(active ? t.foreground : t.dim)
       .when(!active, (el) => el.hover((s) => s.text_color(t.foreground)))
       .on_click(() => this.pick(child))
       .child(label);
-    // The same outline the chips beside it wear. The track's inset drops to 1px so the control
-    // still measures 26 with the border on it, matching their height.
-    return h_flex().flex_none().p(1).gap(2).rounded(7).bg(t.raised)
+    // The same outline the chips beside it wear, around a 1px inset.
+    return h_flex().flex_none().p(1).gap(2).rounded(8).bg(t.raised)
       .border_1().border_color(t.input)
       .child(seg("head-chat", "Chat", on, CHAT))
       .child(seg("head-term", "Terminal", !on, TERM));
@@ -173,7 +180,8 @@ export default class Header extends View {
     const root = layout();
     const panel = find(root, "panel"), body = find(root, "panel-body");
     const on = Boolean(panel) && !panel.hidden && (body?.active ?? body?.children?.[0]?.id) === id;
-    return h_flex().id(`panel-${id}`).size(26).flex_none().items_center().justify_center().rounded(6)
+    // As tall as the Chat | Terminal control (30 inside, a 1px inset and a 1px border: 34).
+    return h_flex().id(`panel-${id}`).size(34).flex_none().items_center().justify_center().rounded(8)
       .bg(on ? t.selected : "#00000000").text_color(on ? t.foreground : t.muted)
       .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -181,7 +189,7 @@ export default class Header extends View {
         if (on) run("layout.hide", { id: "panel" });
         else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
       })
-      .child(svg(icon).size(15));
+      .child(svg(icon).size(20));
   }
 
   /** The agent's own icon, before its name: Herdr's, from its program table, as the pane header
@@ -191,7 +199,7 @@ export default class Header extends View {
     if (!this.isAgent(p)) return null;
     // A logo given for the layout comes first (mods/chat/logos, as the empty conversation uses).
     const given = LOGOS[p.app ?? ""] ?? LOGOS[(shared(PROGRAMS) ?? {})[p.terminal] ?? ""];
-    if (given) return svg(`mods/chat/logos/${given[0]}.svg`).size(15).flex_none().text_color(given[1]);
+    if (given) return svg(`mods/chat/logos/${given[0]}.svg`).size(18).flex_none().text_color(given[1]);
     const own = p.program?.icon;
     if (own) return p.program.tint ? svg(own).size(15).flex_none().text_color(t.foreground) : image(own).w(15).h(15).flex_none();
     const name = ICON_FOR[p.app ?? ""] ?? ICON_FOR[(shared(PROGRAMS) ?? {})[p.terminal] ?? ""];
@@ -199,9 +207,10 @@ export default class Header extends View {
   }
 
   chip(t, id, label, tip, action, icon) {
-    return div().id(id).flex_none().px(8).h(26).gap(6).flex().items_center().rounded(6)
+    // Sized and set like the Chat | Terminal control beside it.
+    return div().id(id).flex_none().px(12).h(34).gap(8).flex().items_center().rounded(8)
       .border_1().border_color(t.input).bg(t.background)
-      .text_size(12).text_color(t.muted).cursor_pointer()
+      .text_size(16).font_family("SF Pro Display").font_medium().text_color(t.muted).cursor_pointer()
       .hover((st) => st.text_color(t.foreground).border_color(t.accent))
       .tooltip(tip)
       .on_click(action)
@@ -212,14 +221,16 @@ export default class Header extends View {
   render() {
     const t = skin();
     const p = this.pane();
-    const name = (p && ((p.program?.agent && p.program.name) || p.title)) || "Herdr";
+    // An agent found by looking at what runs in the terminal (started from the + menu, or by hand)
+    // goes by its program's name too, not the terminal's title.
+    const name = (p && (((p.program?.agent || this.isAgent(p)) && p.program?.name) || p.title)) || "Herdr";
     const server = (shared(SERVERS) ?? {})[p?.cwd ?? ""] ?? null;
     // An agent started by hand reports no status, so the spaces list reads its screen instead.
     const working = p?.status === "working" || (shared(WORKING) ?? []).includes(p?.terminal);
     // Herdr clears a "done" when the agent's terminal comes on screen; reading the same turn in
     // the chat counts too, and the spaces list keeps that tally (see its lookSeen).
     const done = p?.status === "done" && !(shared(SEEN) ?? []).includes(p.terminal);
-    return h_flex().id("work-header").size_full().pl(14).pr(10).gap(8).items_center()
+    return h_flex().id("work-header").size_full().pl(16).pr(12).gap(10).items_center()
       .bg(t.chrome).border_b(1).border_color(t.border).text_size(12.8)
       // A slot of its own, so the name does not shift as the status comes and goes.
       .when(working || done, (el) => el.child(h_flex().w(14).flex_none().items_center().justify_center()
@@ -228,14 +239,17 @@ export default class Header extends View {
       .when(p?.status === "blocked", (el) => el.child(div().flex_none().px(7).h(18).flex().items_center().rounded(5)
         .bg(`${t.blocked}26`).text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(Boolean(this.icon(p, t)), (el) => el.child(this.icon(p, t)))
-      .child(div().flex_none().max_w(320).truncate().font_medium().text_color(t.foreground).child(name))
+      // The sidebar's size for a name, in the Display family's real Medium (the UI's variable
+      // "SF Pro" draws its in-between weights as bold).
+      .child(div().flex_none().max_w(320).truncate().text_size(16).font_family("SF Pro Display").font_medium()
+        .text_color(t.foreground).child(name))
       // The folder is in the footer now; this keeps the buttons on the right.
       .child(div().flex_1())
       .child(this.panelButton(t, "files", "Files", "mods/files/file.svg"))
       .child(this.panelButton(t, "changes", "Changes", "mods/changes/changes.svg"))
       .when(Boolean(this.pr), (el) => el.child(this.chip(t, "head-pr", `#${this.pr.number}`,
         this.pr.title || this.pr.url, () => this.openUrl(this.pr.url),
-        svg("mods/work-header/pr.svg").size(13).text_color(t[PR_TINT[this.pr.state] ?? "muted"] ?? t.muted))))
+        svg("mods/work-header/pr.svg").size(16).text_color(t[PR_TINT[this.pr.state] ?? "muted"] ?? t.muted))))
       .when(Boolean(server), (el) => el.child(this.chip(t, "head-server", "Open server", server,
         () => this.openUrl(server))))
       .when(this.isAgent(p), (el) => el.child(this.segmented(t)));
