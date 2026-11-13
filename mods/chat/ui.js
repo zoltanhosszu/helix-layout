@@ -39,7 +39,8 @@ export function scale(zoom) {
 
 export const body = () => BODY;
 
-export const USER_W = 0.78;   // the user bubble's share of the reading column
+export const USER_W = 0.78;
+const ITEM = 22;              // how far a list item's text stands in from its number   // the user bubble's share of the reading column
 
 /** The reading column: SCREEN.column wide on screen, or the pane if that is narrower. */
 const colMax = () => SCREEN.column * (BODY / SCREEN.body);
@@ -65,7 +66,10 @@ const W = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333,
 // The high end of the bracket is taken on purpose: counting a line too many leaves a small gap,
 // counting one too few writes the next message over this one.
 const SLACK = 1.04;
-const CODE_CH = 0.6, CODE_PAD = 8;   // an inline code span: monospace at CODE_FS, with its padding
+// An inline code span: monospace at CODE_FS, with its padding. Measured off the window at 0.54 of
+// the body size a character; 0.62 of CODE_FS (0.55) leans high.
+const CODE_CH = 0.62, CODE_PAD = 8;
+const BOLD = 1.07;   // how much wider bold runs than regular: Helvetica Bold against Helvetica
 
 function textWidth(s, fs) {
   s = String(s);
@@ -80,20 +84,43 @@ function textWidth(s, fs) {
 }
 
 // Prose as one line of units: a word, a run of spaces, or an inline code span, which is drawn
-// smaller and never breaks inside.
+// smaller and never breaks inside. "**" turns bold on and off, which is drawn wider.
 function wrapped(text, width, fs) {
   const w = Math.max(fs, width);
-  let lines = 1, run = 0;
-  for (const unit of String(text).match(/`[^`]+`|\s+|\S+/g) ?? []) {
+  let lines = 1, run = 0, bold = false;
+  for (const part of String(text).match(/`[^`]+`|\*\*|\s+|[^\s`*]+|\*/g) ?? []) {
+    if (part === "**") { bold = !bold; continue; }
+    const unit = part;
     let uw = unit[0] === "`" && unit.length > 1
       ? (unit.length - 2) * CODE_FS * CODE_CH + CODE_PAD
-      : textWidth(unit, fs);
+      : textWidth(unit, fs) * (bold ? BOLD : 1);
     if (run > 0 && run + uw > w) {
       if (/^\s+$/.test(unit)) { lines++; run = 0; continue; }   // a break eats the space
       lines++; run = 0;
     }
     while (uw > w) { lines++; uw -= w; }                        // one long word breaks where it must
     run += uw;
+  }
+  return lines;
+}
+
+// A fenced block's characters, measured off the window at 0.445 of the body size; a little more
+// so a line guessed to fit isn't one that wraps.
+const BLOCK_CH = 0.46;
+
+/** How many lines one line of a fenced block draws in: monospace, wrapped between words, and a
+ *  word longer than a line broken where it must be. */
+function codeLines(line, width) {
+  const per = Math.max(8, Math.floor(width / (BODY * BLOCK_CH)));
+  let lines = 1, run = 0;
+  for (const unit of line.match(/\s+|\S+/g) ?? []) {
+    let n = unit.length;
+    if (run > 0 && run + n > per) {
+      lines++; run = 0;
+      if (/^\s+$/.test(unit)) continue;   // a break eats the space
+    }
+    while (n > per) { lines++; n -= per; }
+    run += n;
   }
   return lines;
 }
@@ -113,7 +140,8 @@ export function markdownHeight(text, width, spans = null) {
   // counting each source line on its own made a hard-wrapped message many lines too tall.
   const close = () => {
     if (!para) return;
-    h += wrapped(para.text.replace(/\*\*|__|`/g, ""), para.width, para.fs) * para.lh;
+    // Backticks stay: wrapped() measures a code span as the wider monospace it is drawn in.
+    h += wrapped(para.text.replace(/__/g, ""), para.width, para.fs) * para.lh;
     para = null;
   };
 
@@ -130,7 +158,7 @@ export function markdownHeight(text, width, spans = null) {
     }
     if (code) {
       if (spans && spans.length) spans[spans.length - 1].code.push(lines[i]);
-      h += CODE_LH * Math.max(1, Math.ceil(textWidth(line, CODE_FS) / Math.max(1, width - 28)));
+      h += CODE_LH * codeLines(line, width - 28);
       continue;
     }
     if (!line.trim()) { close(); if (!blank) h += table ? 14 : 10; blank = true; item = -1; table = false; continue; }
@@ -168,7 +196,7 @@ export function markdownHeight(text, width, spans = null) {
       close();
       if (item >= 0 && level <= item) h += 4;
       item = level;
-      para = { text: line.slice(bullet[0].length), width: width - 22 * (1 + level), fs: BODY, lh: LH };
+      para = { text: line.slice(bullet[0].length), width: width - ITEM * (1 + level), fs: BODY, lh: LH };
       continue;
     }
     if (!para) item = -1;
@@ -181,7 +209,7 @@ export function markdownHeight(text, width, spans = null) {
     close();
     // A line ending in a hard break ("\\" or two spaces) stands as a line of its own.
     if (/(\\|\s{2})$/.test(line)) {
-      h += wrapped(line.replace(/^>\s?/, "").replace(/\\$/, "").replace(/\*\*|__|`/g, ""), quote ? width - 24 : width, BODY) * LH;
+      h += wrapped(line.replace(/^>\s?/, "").replace(/\\$/, "").replace(/__/g, ""), quote ? width - 24 : width, BODY) * LH;
       continue;
     }
     para = { text: line.replace(/^>\s?/, ""), width: quote ? width - 24 : width, fs: BODY, lh: LH };
@@ -239,8 +267,8 @@ function measure(row, width, open) {
   switch (row.k) {
     // Mine sit in their own air: GAP above and GAP extra below doubles the space on both sides.
     case "user": return markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0);
-    case "assistant": return markdownHeight(row.text, width) + GAP + 4;
-    case "code": return markdownHeight(fence(row), width) + GAP;
+    case "assistant": return markdownHeight(row.text, width - (row.indent ? ITEM : 0)) + GAP + 4;
+    case "code": return markdownHeight(fence(row), width - (row.indent ? ITEM : 0)) + GAP;
     case "tools": return CHIP + GAP + (open ? row.calls.length * CHIP * 0.8 + 8 : 0);
     case "think": return CHIP + GAP + (open ? markdownHeight(row.text, width - PAD_X) + 12 : 0);
     case "busy": return CHIP + GAP;
@@ -326,10 +354,10 @@ function think(t, row, open) {
 export function rowView(row, t, width, open) {
   switch (row.k) {
     case "user": return lane(width, userBubble(t, row, width), true, GAP);
-    case "assistant": return lane(width, v_flex().w_full().text_color(t.foreground)
+    case "assistant": return lane(width, v_flex().w_full().text_color(t.foreground).when(Boolean(row.indent), (el) => el.pl(ITEM))
       .child(TextView.markdown(`md-${row.id}`, row.text || "").text_size(BODY).selectable(true)));
     // A row of its own, which is what makes a click on it copy it (main.js).
-    case "code": return lane(width, v_flex().w_full().text_color(t.foreground)
+    case "code": return lane(width, v_flex().w_full().text_color(t.foreground).when(Boolean(row.indent), (el) => el.pl(ITEM))
       .child(TextView.markdown(`md-${row.id}`, fence(row)).text_size(BODY).selectable(true)));
     case "tools": return lane(width, tools(t, row, width, open));
     case "think": return lane(width, think(t, row, open));

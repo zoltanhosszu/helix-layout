@@ -445,18 +445,35 @@ const tail2 = (p) => String(p).split("/").filter(Boolean).slice(-2).join("/");
 // this is what lets one block be copied with a click.
 function splitCode(text) {
   const out = [];
-  let prose = [], code = null, lang = "";
-  const flush = () => { if (prose.join("\n").trim()) out.push({ k: "assistant", text: prose.join("\n") }); prose = []; };
+  let prose = [], code = null, lang = "", indent = 0, item = 0;
+  const flush = () => {
+    // After a block inside a list item, the item goes on in lines indented as far as the fence:
+    // those are a row of their own, drawn indented under the block, and the list resumes after.
+    if (item) {
+      const i = prose.findIndex((l) => l.trim() && !l.startsWith(" ".repeat(item)));
+      const own = i < 0 ? prose : prose.slice(0, i);
+      if (own.join("").trim()) out.push({ k: "assistant", text: own.map((l) => l.slice(item)).join("\n").trim(), indent: true });
+      prose = i < 0 ? [] : prose.slice(i);
+      item = 0;
+    }
+    if (prose.join("\n").trim()) out.push({ k: "assistant", text: prose.join("\n") });
+    prose = [];
+  };
   for (const line of String(text ?? "").split("\n")) {
-    const m = /^\s*```(.*)$/.exec(line);
+    const m = /^(\s*)```(.*)$/.exec(line);
     if (m) {
-      if (code === null) { flush(); code = []; lang = m[1].trim(); }
-      else { out.push({ k: "code", lang, text: code.join("\n") }); code = null; }
+      if (code === null) { flush(); code = []; lang = m[2].trim(); indent = m[1].length; }
+      else {
+        const pad = " ".repeat(indent);
+        out.push({ k: "code", lang, text: code.map((l) => (l.startsWith(pad) ? l.slice(indent) : l)).join("\n"), indent: indent > 0 });
+        code = null;
+        item = indent;
+      }
       continue;
     }
     (code ?? prose).push(line);
   }
-  if (code?.length) out.push({ k: "code", lang, text: code.join("\n") });   // a fence left open
+  if (code?.length) out.push({ k: "code", lang, text: code.join("\n"), indent: indent > 0 });   // a fence left open
   flush();
   return out;
 }
