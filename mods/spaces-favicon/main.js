@@ -649,7 +649,8 @@ export default class Spaces extends View {
    *  That menu makes things in the selected space, so this selects its space first and opens the
    *  menu a beat later, once that has landed. */
   newTab(w, cx) {
-    const open = () => openOverlay({ mod: "new-menu-installed", kind: "popup", width: 250, height: 900, at: "pointer" });
+    // The menu draws its own rounded frame (Herdr's square-cornered fill showed past it).
+    const open = () => openOverlay({ mod: "new-menu-installed", kind: "popup", width: 270, height: 900, at: "pointer", frame: "none" });
     if (w.active) return open();
     run("space.select", { id: w.id });
     cx.timer.after(80, open);

@@ -30,7 +30,9 @@ const HINT_MS = 2500;               // how often the agent's own prompt line is 
 // line is told from the history.
 const PROMPT = "\u276f\u00a0";
 const EMPTY = "chat.empty";
-const SEEN = "chat.seen";           // agents whose finished turn has been read here, kept by the spaces list
+const SEEN = "chat.seen";
+const AGENT_LOGO = { "claude-code": ["claude", "#d97757"], claude: ["claude", "#d97757"], codex: ["codex", null],
+  cursor: ["cursor", null], "cursor-agent": ["cursor", null] };           // agents whose finished turn has been read here, kept by the spaces list
 const ASK_KEYS = "ChatAsk";   // key context of the reply box while a question is up and it is empty   // terminals shown empty here, whose footer line moves into the view
 const RULE = /^[\u2500\u2501\u2550_-]{8,}$/;
 // A question the agent is waiting on: "❯ 1. Yes" / "  2. No", under the line that asks it. Only
@@ -1141,7 +1143,11 @@ export default class Chat extends View {
     if (!a) return null;
     const name = a.program?.name || a.title || "Agent";
     const done = a.status === "done" && !(shared(SEEN) ?? []).includes(a.terminal);
-    const logo = agentLogo(a, t, 16);
+    // The design's own logo for the agent (the sidebar's, mods/spaces-favicon/icons), in its colour
+    // or the text's; else the one the layout gives it.
+    const kind = AGENT_LOGO[a.app ?? (shared("chat.programs") ?? {})[a.terminal] ?? ""];
+    const logo = kind ? svg(`mods/spaces-favicon/icons/agent-${kind[0]}.svg`).size(16).flex_none().text_color(kind[1] ?? t.foreground)
+      : agentLogo(a, t, 16);
     const who = h_flex().flex_none().min_w(0).px(8).h(28).gap(6).items_center().text_size(14).text_color(t.foreground)
       .when(done, (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .when(a.status === "blocked", (el) => el.child(div().flex_none().px(7).h(18).flex().items_center().rounded(5)

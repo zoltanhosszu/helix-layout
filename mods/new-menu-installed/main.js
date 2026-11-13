@@ -9,6 +9,18 @@ import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, prop
 const MAIN_CHECKOUT = `cd "$0" 2>/dev/null || exit 1; d=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 2; `
   + `[ "$(basename "$d")" = .git ] && d=$(dirname "$d"); printf '%s' "$d"`;
 
+// The agents the Figma design has a logo for (mods/spaces-favicon/icons/agent-<name>.svg, as the
+// sidebar draws them), and the colour each is drawn in; null, the menu's own text colour.
+const LOGOS = [[/claude/i, "claude", "#d97757"], [/codex/i, "codex", null], [/cursor/i, "cursor", null]];
+const logo = (name, color, t) => svg(`mods/spaces-favicon/icons/agent-${name}.svg`).size(16).text_color(color ?? t.foreground);
+function agentIcon(a, t) {
+  const hit = LOGOS.find(([re]) => re.test(`${a.key ?? ""} ${a.name ?? ""}`));
+  if (hit) return logo(hit[1], hit[2], t);
+  return a.tint ? svg(a.icon).size(16).text_color(t.foreground) : image(a.icon).size(16);
+}
+
+const RADIUS = 12;   // the menu's corners, the sidebar's and the chat's rounding
+
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
 
@@ -55,10 +67,10 @@ export default class NewMenu extends View {
   }
   row(id, icon, name, action, hint = "", enabled = true) {
     const t = theme();
-    return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
+    return h_flex().id(id).h(34).px(10).gap(10).rounded(RADIUS - 6).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.hover(s => s.bg(t.selected)))
       .on_click((_e, cx) => { if (enabled) cx.spawn(async () => { await this.homeReady; closeOverlay(props().overlay); action(); }); })
-      .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
+      .child(icon).child(div().flex_1().child(name)).child(div().text_size(12).text_color(t.dim).child(hint));
   }
   render() {
     const t = theme();
@@ -69,7 +81,11 @@ export default class NewMenu extends View {
     const choices = installed;
     // As tall as its rows: every agent is listed in full, none behind a scroll. The popup takes this
     // height, up to the most it is opened with.
-    return v_flex().w_full().bg(t.popover).p(5).text_size(12.8)
+    // It draws its own frame (opened with frame: "none"): corners rounded and clipped, so a lit row
+    // at the top or bottom stays inside them, rows inset by 6px with corners 6px tighter, so their
+    // curves run alongside the frame's. Text at the window's own 14px.
+    return v_flex().w_full().bg(t.popover).rounded(RADIUS).border_1().border_color(t.border).shadow_lg()
+      .overflow_hidden().p(6).text_size(14)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -81,15 +97,15 @@ export default class NewMenu extends View {
           run("tab.new", { name: agent.name, space: space?.id, argv: agent.run, folder: this.home ?? undefined });
         });
       })
-      .child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id, folder: this.home ?? undefined }), shortcut("tab.new")))
-      .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
+      .child(this.row("terminal", logo("terminal", null, t), "Terminal", () => run("tab.new", { space: space?.id, folder: this.home ?? undefined }), shortcut("tab.new")))
+      .child(div().px(10).pt(8).pb(4).text_size(12).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_none()
-        .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
+        .children(choices.map((a, i) => this.row(a.key, agentIcon(a, t), a.name,
           () => run("tab.new", { name: a.name, space: space?.id, argv: a.run, folder: this.home ?? undefined }), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
         .when(this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not load agents" : "Checking installed agents…"))))
-      .child(div().h(1).mx(4).my(5).bg(t.border))
-      .child(this.row("space", div().w(14).child("+"), "New space", () => run("space.new"), shortcut("space.new")))
-      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), "New worktree…", () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
-      .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), "Open worktree\u2026", () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
+      .child(div().h(1).mx(4).my(6).bg(t.border))
+      .child(this.row("space", div().w(16).flex().justify_center().child("+"), "New space", () => run("space.new"), shortcut("space.new")))
+      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(16), "New worktree…", () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
+      .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(16), "Open worktree\u2026", () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
   }
 }
