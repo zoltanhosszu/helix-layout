@@ -11,6 +11,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand, notify, window as win } from "herdr";
 import { Log, findServer, machineOf } from "./log.js";
+import { Commands } from "./commands.js";
 import { column, rowHeight, rowView, scale, body, SCREEN } from "./ui.js";
 import { agentLine, agentLogo } from "./line.js";
 
@@ -28,7 +29,8 @@ const HINT_MS = 2500;               // how often the agent's own prompt line is 
 // message already sent is echoed in the scrollback after an ordinary one, which is how the live
 // line is told from the history.
 const PROMPT = "\u276f\u00a0";
-const EMPTY = "chat.empty";   // terminals shown empty here, whose footer line moves into the view
+const EMPTY = "chat.empty";
+const ASK_KEYS = "ChatAsk";   // key context of the reply box while a question is up and it is empty   // terminals shown empty here, whose footer line moves into the view
 const RULE = /^[\u2500\u2501\u2550_-]{8,}$/;
 // A question the agent is waiting on: "❯ 1. Yes" / "  2. No", under the line that asks it. Only
 // read as a question when the agent is actually waiting — a numbered list in an answer looks the
@@ -40,7 +42,9 @@ const unbox = (l) => String(l).replace(/^[\s\u2502]+/, "").replace(/[\s\u2502]+$
 
 // A question the agent put to you (AskUserQuestion): a tab line of headers ("☐ Overlap"), the
 // question, then numbered options, each with its description indented under it, and last "Type
-// something." and, under a rule, "Chat about this". Its footer says "Enter to select".
+// something." and, under a rule, "Chat about this". Its footer says "Enter to select". Options
+// that come with a drawing have it boxed (┌ … └) to the right of the list, from the first
+// option's line down — the highlighted option's, the one ❯ points at.
 const CHOICE_FOOT = /enter to select/i;
 const CHOICE_TABS = /^\s*[\u2190\u2192]?\s*[\u2610\u2612\u2611\u2714\u2713]/;
 const TYPED = /^type something\.?$/i;
@@ -58,10 +62,19 @@ function readChoice(lines) {
   // The header of the question being asked; with several, the others are tabs beside it.
   const title = unbox(tail[tabs]).replace(/^[\u2190\s]+|[\u2192\s]+$/g, "").split(/\s{2,}/)
     .map((h) => h.replace(/^[\u2610\u2612\u2611\u2714\u2713]\s*/, "")).filter((h) => !/^submit$/i.test(h))[0] ?? "";
+  // Where the drawing's box starts, past a gap after the first option: everything from there
+  // right is the drawing, and left of it the list, on each line from the first option down.
+  let first = -1, col = -1;
+  for (let i = tabs + 1; i < foot; i++) if (OPTION.test(unbox(tail[i]))) { first = i; break; }
+  for (let i = Math.max(first, 0); first >= 0 && i < foot && col < 0; i++) {
+    const m = /\s{2,}\u250c/.exec(tail[i]);
+    if (m) col = m.index + m[0].length - 1;
+  }
+  const preview = col < 0 ? null : drawing(tail.slice(first, foot).map((l) => l.slice(col)));
   const asked = [], options = [];
   let typed = 0;
   for (let i = tabs + 1; i < foot; i++) {
-    const l = unbox(tail[i]);
+    const l = unbox(col >= 0 && i >= first ? tail[i].slice(0, col) : tail[i]);
     if (RULE.test(l.trim())) continue;
     const m = OPTION.exec(l);
     if (m) {
@@ -70,13 +83,31 @@ function readChoice(lines) {
       if (TYPED.test(label)) { typed = Number(m[1]); continue; }
       if (CHAT_ABOUT.test(label)) continue;
       options.push({ n: Number(m[1]), label, desc: "", on });
-    } else if (l.trim()) {
-      if (options.length) options[options.length - 1].desc = `${options[options.length - 1].desc} ${l.trim()}`.trim();
+    } else if (l.trim() && !CHAT_ABOUT.test(l.trim())) {
+      // Beside a drawing the list has no descriptions: what runs on is the label, wrapped.
+      const o = options[options.length - 1];
+      if (o && col >= 0) o.label = `${o.label} ${l.trim()}`;
+      else if (o) o.desc = `${o.desc} ${l.trim()}`.trim();
       else asked.push(l.trim());
     }
   }
   if (!options.length) return null;
-  return { question: asked.join(" "), options, title, note: "", screenCmd: "", choice: true, typed };
+  return { question: asked.join(" "), options, title, note: "", screenCmd: "", choice: true, typed, preview };
+}
+
+/** The lines inside a drawing's box (┌ │…│ └), without the box. */
+function drawing(right) {
+  const top = right.findIndex((l) => l.trimStart().startsWith("\u250c"));
+  if (top < 0) return null;
+  const out = [];
+  for (let i = top + 1; i < right.length; i++) {
+    const l = right[i].trimEnd();
+    if (l.trimStart().startsWith("\u2514")) break;
+    const a = l.indexOf("\u2502"), b = l.lastIndexOf("\u2502");
+    out.push(a >= 0 && b > a ? l.slice(a + 1, b).replace(/^ /, "").trimEnd() : l.trim());
+  }
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out;
 }
 
 /** The question at the end of a screen, or null. */
@@ -176,6 +207,8 @@ function askContext(lines, asked) {
 const NOT_A_HINT = [/^press up to edit/i, /^try "/i, /^ask /i, /^\/ for commands/i];
 const RESTORES = 8;                 // how often to put the chat back before leaving the stack alone
 const POLL_MS = 1500;    // while the chat is the shown half
+const SWITCH_MS = 50;    // how soon a tab switch is noticed
+const WARM_MS = 3000;    // between background reads of another waiting agent's question
 const IDLE_MS = 15000;   // while the terminal is
 const MODE_MS = 120;     // how often the shown half is checked (no redraw unless it acts): the app
                          // reveals the focused terminal again within a frame or two of the switch,
@@ -185,6 +218,9 @@ const FOREGROUND_MS = 10000;  // how long "this terminal is running claude" is t
 // Shown with a spinner while the agent works, in place of the reply it is writing.
 const BUSY_WORDS = ["Noodling", "Percolating", "Pondering", "Tinkering", "Puzzling", "Brewing", "Mulling", "Whirring"];
 const CODE_INK = { light: "#c2410c", dark: "#fb923c" };   // `code` in the reply box
+const SLASH_INK = { light: "#2563eb", dark: "#60a5fa" };  // a /command in the reply box
+const SLASH_KEYS = "ChatSlash";   // key context of the reply box while commands are offered
+const SLASH_WORD = /(?:^|\s)\/([\w.:-]*)$/;   // a /command being typed: the last word, at the start or after a space
 
 /** `now` is `was` with one line break put in — the box's own doing when Enter was pressed. */
 function insertedNewline(now, was) {
@@ -224,6 +260,7 @@ export default class Chat extends View {
     this.drafts = new Map(Object.entries(shared(DRAFTS) ?? {}));
     this.files = [];           // images pasted into this message, waiting to go with it
 
+    this.asks = new Map();     // terminal -> { at, ask }: the question last read on its screen
     this.input = TextareaState.new({ placeholder: "", rows: 1 });
     this.input.set_auto_grow(1, 8);
     this.input.on("change", (_e, cx) => {
@@ -241,6 +278,10 @@ export default class Chat extends View {
       this.typedAt = Date.now();
       if (this.note) this.note = null;   // typing again puts the last failure behind us
       this.markCode();
+      this.markSlash();
+      // A new name being typed after "/" starts the offer from its top, and fetches the list.
+      const q = SLASH_WORD.exec(this.last)?.[1];
+      if (q !== undefined && q !== this.slashQ) { this.slashQ = q; this.slashOn = 0; this.commandsOf(cx); }
       cx.notify();
     });
     // Enter sends. Shift+Enter is the box's own new line: it reports the submit but handles the
@@ -249,14 +290,29 @@ export default class Chat extends View {
     // "chat:newline" is the way to put a line break in with something other than Shift.
     this.input.on("submit", (e, cx) => {
       if (e?.shift) return;
+      // Enter on an offered command that isn't typed out yet takes it, as in the terminal.
+      const menu = this.slashMenu(this.pending());
+      const pick = menu?.list[menu.on];
+      if (pick && !this.pending().endsWith(`/${pick.name}`)) { this.takeSlash(pick.name, this.pending()); cx.notify(); return; }
       // Enter on an empty box takes the highlighted option, as Enter does in the terminal.
-      const ask = this.ask?.addr === this.showing ? this.ask : null;
+      const ask = this.currentAsk();
       const chosen = ask && !this.input.value().trim() ? ask.options.find((o) => o.on) : null;
       if (chosen) { cx.spawn((cx) => this.answer(chosen.n, cx)); return; }
       cx.spawn((cx) => this.send(cx));
     });
     // A paste the box could not take as text is an image (or a file): it goes to the message.
     this.input.on("paste_other", (_e, cx) => cx.spawn((cx) => this.pasteImage(cx)));
+    // Bound on the box itself ("Input"), under the context the composer sets while a question is
+    // up: bound later than the box's own arrows, at the same depth, these win.
+    cx.bind_keys([
+      { keystroke: "up", action: "chat:ask-up", context: `${ASK_KEYS} > Input` },
+      { keystroke: "down", action: "chat:ask-down", context: `${ASK_KEYS} > Input` },
+      { keystroke: "up", action: "chat:slash-up", context: `${SLASH_KEYS} > Input` },
+      { keystroke: "down", action: "chat:slash-down", context: `${SLASH_KEYS} > Input` },
+      { keystroke: "tab", action: "chat:slash-take", context: `${SLASH_KEYS} > Input` },
+      { keystroke: "escape", action: "chat:slash-shut", context: `${SLASH_KEYS} > Input` },
+    ]);
+    this.commands = new Commands();
 
     // A key can drive the same switch, but a command only reaches a shown copy: "chat:toggle" while
     // the chat is up, "pane-chat:chat" (in the pane header) while the terminal is.
@@ -273,6 +329,15 @@ export default class Chat extends View {
       }
     });
     cx.timer.every(MODE_MS, (cx) => this.watchMode(cx));
+    // A tab switch is caught within a frame or so, not on the next poll.
+    cx.timer.every(SWITCH_MS, (cx) => {
+      if (this.tab() === this.polledTab) return;
+      if (this.currentAsk()) cx.notify();
+      cx.spawn(async (cx) => {
+        try { await this.poll(cx); } catch (e) { this.bootErr = `poll: ${e?.message ?? e}`; cx.notify(); }
+      });
+    });
+    cx.timer.every(WARM_MS, (cx) => cx.spawn((cx) => this.warmAsks(cx)));
     cx.timer.every(POLL_MS, (cx) => cx.spawn(async (cx) => {
       try { await this.poll(cx); } catch (e) { this.bootErr = `poll: ${e?.message ?? e}`; cx.notify(); }
     }));
@@ -426,10 +491,15 @@ export default class Chat extends View {
     try {
       // The probe comes first: a terminal running a claude that reports no status is only known
       // to be an agent once herdr-core has been asked, so this cannot wait on there being one.
-      const before = this.agent()?.terminal ?? null;
+      const before = this.agent();
+      // An agent already known is shown, and its screen read, alongside the probe rather than
+      // after it: that read is what brings up a question it is waiting on.
+      if (before) this.showAgent(before, cx);
+      const early = before && this.shown() ? this.readHint(before) : null;
       await this.probe();
       const a = this.agent();
-      if ((a?.terminal ?? null) !== before) cx.notify();
+      if ((a?.terminal ?? null) !== (before?.terminal ?? null)) cx.notify();
+      if (early && await early) cx.notify();
       if (!a) return;
       this.showAgent(a, cx);
       if (this.shown() && await this.readHint(a)) cx.notify();
@@ -477,6 +547,62 @@ export default class Chat extends View {
     if (insertedNewline(now, this.last) || insertedNewline(now, this.prev)) return;
     try { this.input.replace("\n"); } catch { /* an older box: leave the text as typed */ }
     this.last = this.input.value();
+  }
+
+  /** The commands the shown agent takes, fetched when not known or old. Without `cx`, only what is known. */
+  commandsOf(cx) {
+    const a = this.agent();
+    if (!a || this.kindOf(a) !== "claude") return [];
+    const cwd = (shared(META) ?? {})[a.terminal]?.cwd || a.cwd;
+    return this.commands.of(machineOf(a.terminal), cwd, cx);
+  }
+
+  /** What "/" offers while a word starting with it is being typed, wherever in the message: the
+   *  matches, and the highlighted one. */
+  slashMenu(text = this.last ?? "") {
+    const q = SLASH_WORD.exec(text)?.[1];
+    if (q === undefined || this.slashShut === text) return null;
+    const list = Commands.match(this.commandsOf(), q);
+    return list.length ? { list, on: Math.min(this.slashOn ?? 0, list.length - 1) } : null;
+  }
+
+  slashStep(by) {
+    const menu = this.slashMenu();
+    if (!menu) return;
+    this.slashOn = (menu.on + by + menu.list.length) % menu.list.length;
+  }
+
+  /** The half-typed "/word" at the end becomes the command, with a space to go on after. Only that
+   *  word is replaced, so what is drawn as a chip before it stays one. */
+  takeSlash(name, text = this.last ?? "") {
+    const q = SLASH_WORD.exec(text)?.[1] ?? "";
+    const start = text.length - q.length - 1;
+    const next = `${text.slice(0, start)}/${name} `;
+    try {
+      this.input.set_selected_range({ start, end: this.input.value().length });
+      this.input.replace(`/${name} `);
+    } catch {
+      try { this.input.set_value(next); } catch { return; }
+    }
+    this.last = this.prev = this.input.value();
+    this.markSlash();
+    this.toEnd();
+    this.input.focus();
+  }
+
+  /** A known /command, anywhere a word starts, is drawn in blue, by the same means as `code`. */
+  markSlash() {
+    let content;
+    try { content = this.input.content(); } catch { return; }
+    const text = String(content?.text ?? "");
+    const taken = (content?.tokens ?? []).map((t) => t.range).filter(Boolean);
+    const known = new Set(this.commandsOf().map((c) => c.name));
+    for (const m of text.matchAll(/(?<=^|\s)\/([\w.:-]+)(?=\s)/g)) {
+      const range = { start: m.index, end: m.index + m[0].length };
+      if (!known.has(m[1]) || taken.some((r) => r.start < range.end && range.start < r.end)) continue;
+      try { this.input.replace_range_with_token(range, { id: `slash-${range.start}`, text: m[0] }); } catch { /* not this build */ }
+      return;   // one at a time, as with code
+    }
   }
 
   /** `code` in the box is drawn as a chip. The characters stay in the text — what is sent is what
@@ -545,7 +671,43 @@ export default class Chat extends View {
     // A new question starts folded: "show all" was for the one before it.
     if (JSON.stringify(ask) !== JSON.stringify(this.ask ? { ...this.ask, addr: undefined } : null)) this.askOpen = false;
     this.ask = ask ? { addr: a.terminal, ...ask } : null;
+    this.asks.set(a.terminal, { at: Date.now(), ask });
+    this.askRead = a.terminal;
     return was !== `${this.hint?.text ?? ""}|${JSON.stringify(this.ask ?? null)}`;
+  }
+
+  /** The question up in the conversation on screen. Until its screen has been read since, the
+   *  last one read there in the background (see warmAsks) stands in — only while the agent still
+   *  says it is waiting, so one answered meanwhile isn't offered again. */
+  currentAsk() {
+    // The tab's agent rather than `showing`, which only catches up on the next poll.
+    const a = this.agent();
+    if (!a) return null;
+    if (this.ask?.addr === a.terminal) return this.ask;
+    if (this.askRead === a.terminal || a.status !== "blocked") return null;
+    const kept = this.asks.get(a.terminal);
+    return kept?.ask ? { addr: a.terminal, ...kept.ask } : null;
+  }
+
+  /** Reads the screens of the other agents waiting on a question, a few seconds apart each, so
+   *  switching to one shows its question at once rather than after a read of its screen. */
+  async warmAsks(cx) {
+    if (this.warming) return;
+    this.warming = true;
+    try {
+      const due = panes().filter((p) => p.terminal && p.terminal !== this.showing && p.status === "blocked"
+        && this.kindOf(p) === "claude" && Date.now() - (this.asks.get(p.terminal)?.at ?? 0) > WARM_MS);
+      for (const p of due) {
+        try {
+          const r = await hc(["read", p.terminal, "--json"]);
+          const lines = String(JSON.parse(r.stdout || "{}").text ?? "").split("\n");
+          this.asks.set(p.terminal, { at: Date.now(), ask: readAsk(lines, true) });
+        } catch { /* away: try again next time */ }
+      }
+      for (const k of this.asks.keys()) if (!panes().some((p) => p.terminal === k)) this.asks.delete(k);
+    } finally {
+      this.warming = false;
+    }
   }
 
   /** What a permission question is asking to do. The call waiting on it is the newest in the
@@ -566,9 +728,27 @@ export default class Chat extends View {
 
   /** The option a keystroke picks: a single digit typed into an empty box while a question is up. */
   pickKey(before, now) {
-    const ask = this.ask?.addr === this.showing ? this.ask : null;
+    const ask = this.currentAsk();
     if (!ask || before || !/^\d$/.test(now ?? "")) return 0;
     return ask.options.some((o) => o.n === Number(now)) ? Number(now) : 0;
+  }
+
+  /** Moves the question's highlight one option up or down, by pressing the arrow in the terminal,
+   *  then reads the screen again for the option (and the drawing) it lands on. Shown here at once,
+   *  so held or quick presses don't wait on the round trip. */
+  async step(dir, cx) {
+    const a = this.agent();
+    const ask = this.currentAsk();
+    if (!a || !ask) return;
+    const i = ask.options.findIndex((o) => o.on);
+    const next = Math.min(Math.max(i + (dir === "up" ? -1 : 1), 0), ask.options.length - 1);
+    if (i >= 0 && next !== i) {
+      ask.options = ask.options.map((o, k) => ({ ...o, on: k === next }));
+      cx.notify();
+    }
+    try { await hc(["keys", a.terminal, dir]); } catch { /* the next read shows where it is */ }
+    this.hintAt = 0;
+    if (await this.readHint(a)) cx.notify();
   }
 
   /** Answers the agent's question by pressing its number, as in the terminal. */
@@ -581,7 +761,7 @@ export default class Chat extends View {
     try {
       const r = await hc(["keys", a.terminal, String(n)]);
       if (r.code !== 0) this.note = (r.stderr ?? "").trim() || `Could not answer (exit ${r.code}).`;
-      else { this.ask = null; this.hintAt = 0; }
+      else { this.ask = null; this.asks.delete(a.terminal); this.hintAt = 0; }
     } catch (e) {
       this.note = String(e?.message ?? e);
     } finally {
@@ -643,6 +823,8 @@ export default class Chat extends View {
     if (!a || this.showing === a.terminal) return;
     this.swapDraft(a.terminal);
     this.showing = a.terminal;
+    this.commandsOf(cx);      // what "/" offers is known before it is typed
+    this.hintAt = 0;          // its screen is read on this poll, not a few seconds on
     this.follow = true;
     this.sent = null;
     const addr = a.terminal;
@@ -659,11 +841,19 @@ export default class Chat extends View {
     // Opening a conversation puts the keyboard in its reply box, ready to type. Again a moment
     // later: the click that chose it (a sidebar row) finishes after this, and the app hands focus
     // to the tab's terminal as it shows the tab.
+    // A draft waiting there is carried on from its end.
     if (this.shown() && !this.asPane()) {
+      this.toEnd();
       this.input.focus();
-      cx?.timer?.after(120, () => { if (this.showing === addr && this.shown()) this.input.focus(); });
+      cx?.timer?.after(120, () => { if (this.showing === addr && this.shown()) { this.toEnd(); this.input.focus(); } });
     }
     cx?.notify?.();
+  }
+
+  /** The caret after the last character. The box counts in UTF-8 bytes, as GPUI does. */
+  toEnd() {
+    const end = unescape(encodeURIComponent(this.input.value() ?? "")).length;
+    try { this.input.set_selected_range({ start: end, end }); } catch { /* leave it where it is */ }
   }
 
   /** What was typed for one agent belongs to that agent: it is put away when another is shown,
@@ -719,11 +909,11 @@ export default class Chat extends View {
       }
       const waiting = a.status === "blocked" || Boolean(this.ask);
       // A reply to the agent's own question goes in its "Type something." row: pick that, then type.
-      const ask = this.ask?.addr === a.terminal ? this.ask : null;
+      const ask = this.currentAsk();
       if (ask?.choice && ask.typed && text.trim()) {
         await hc(["keys", a.terminal, String(ask.typed)]);
         await new Promise((ok) => cx.timer.after(150, ok));
-        this.ask = null; this.hintAt = 0;
+        this.ask = null; this.asks.delete(a.terminal); this.hintAt = 0;
       }
       const r = await hc(waiting ? ["send", "--force", a.terminal, text] : ["send", a.terminal, text]);
       if (r.code === 0) {
@@ -752,7 +942,12 @@ export default class Chat extends View {
     // The mode as the screen shows it now, over the log's, which is only written once per prompt.
     const screen = this.liveMode?.addr === a.terminal ? this.liveMode.mode : null;
     const banner = this.liveMode?.addr === a.terminal ? this.liveMode.model : null;
-    const meta = { ...(log.meta?.model ? {} : banner ?? {}), ...(log.meta ?? {}), ...(screen ? { mode: screen } : {}) };
+    // A conversation not begun yet (a /clear, a new session) says when it was opened and nothing
+    // else: what the one before it linked or worked in goes with it.
+    if (log.waiting && !log.openedAt) log.openedAt = new Date().toISOString();
+    if (!log.waiting) log.openedAt = null;
+    const meta = log.waiting ? { started: log.openedAt }
+      : { ...(log.meta?.model ? {} : banner ?? {}), ...(log.meta ?? {}), ...(screen ? { mode: screen } : {}) };
     if (!Object.keys(meta).length) return;
     const all = shared(META) ?? {};
     // Only this agent's own entry is written, and only when it moved: another window's chat is
@@ -911,8 +1106,8 @@ export default class Chat extends View {
     const rows = a?.status === "working" || (a?.status == null && log.busy())
       ? [...log.rows, ...mine, { k: "busy", id: "busy", word: BUSY_WORDS[log.rows.length % BUSY_WORDS.length] }]
       : [...log.rows, ...mine];
-    // Empty space at the end of the scroll, so the newest message rests above the reply box
-    // instead of under it, and still slides behind it when the conversation is scrolled.
+    // A little empty space at the end of the scroll, so the newest message doesn't sit right on
+    // the reply box.
     rows.push({ k: "tail", id: "tail" });
     const w = column(this.width);
     const id = `chat-feed-${log.address.replace(/[^A-Za-z0-9]/g, "-")}`;
@@ -939,8 +1134,8 @@ export default class Chat extends View {
     // caret. Nothing is painted over: the caret sits in the 2px left of the text.
     const typing = Boolean((this.last ?? "").trim());
     const offer = !typing && this.hint?.addr === this.showing ? this.hint.text : "";
-    const ghost = typing ? "" : (offer || "Reply to the agent");
-    const ask = this.ask?.addr === this.showing ? this.ask : null;
+    const ghost = typing ? "" : offer;
+    const ask = this.currentAsk();
     const req = ask && !ask.choice ? this.request(ask) : {};
     const cut = clip(req.code ?? "", this.askOpen);
     const option = (o) => h_flex().id(`ask-${o.n}`).h(28).px(10).gap(7).flex_none().items_center().rounded(8)
@@ -966,6 +1161,14 @@ export default class Chat extends View {
       .on_click((_e, cx) => { this.accept(); cx.notify(); })
       .child("Use");
     const ink = settings()?.dark ? CODE_INK.dark : CODE_INK.light;
+    const blue = settings()?.dark ? SLASH_INK.dark : SLASH_INK.light;
+    // The commands a "/" being typed could be, above the box: ↑ ↓ move, Tab or Enter takes one.
+    const menu = this.slashMenu();
+    const command = (c, i) => h_flex().id(`slash-${i}`).w_full().h(30).px(10).gap(12).items_center().rounded(8)
+      .when(i === menu.on, (el) => el.bg(t.accent + "1a"))
+      .on_click((_e, cx) => { this.takeSlash(c.name); cx.notify(); })
+      .child(div().flex_none().max_w(260).truncate().text_size(body() * 0.88).font_medium().text_color(blue).child(`/${c.name}`))
+      .child(div().flex_1().min_w(0).truncate().text_size(body() * 0.8).text_color(t.dim).child(c.desc ?? ""));
     const send = div().id("chat-send").size(28).flex_none().flex().items_center().justify_center().rounded(14)
       .bg(empty || this.sending ? t.raised : t.solid)
       .text_color(empty || this.sending ? t.dim : t.solid_foreground)
@@ -979,7 +1182,7 @@ export default class Chat extends View {
         .hover((st) => st.border_color(t.blocked))
         .on_click((_e, cx) => { this.files = this.files.filter((x) => x !== f); cx.notify(); })
         .child(image(f.src).size(44))));
-    return v_flex().id("chat-composer").w_full().flex_none().px(SCREEN.body).pt(2).pb(12).gap(5).items_center()
+    return v_flex().id("chat-composer").w_full().flex_none().px(SCREEN.body).pt(12).pb(12).gap(5).items_center()
       // Clicking anywhere around the box takes the keyboard; clicking a message no longer does,
       // so a selection in the conversation is left alone.
       .on_click(() => this.input.focus())
@@ -1004,8 +1207,17 @@ export default class Chat extends View {
           .child(div().flex_none().text_size(body() * 0.7).text_color(t.dim)
             .child(`Press ${ask.options[0].n}\u2013${ask.options[ask.options.length - 1].n}${ask.typed ? ", or type an answer" : " or Enter"}`))))
         .child(ask.choice
-          ? v_flex().w_full().gap(6).children(ask.options.map(choice))
+          ? h_flex().w_full().gap(10).items_start()
+            .child(v_flex().flex_1().min_w(0).gap(6).children(ask.options.map(choice)))
+            // The highlighted option's drawing, beside the list rather than through it; it follows
+            // the highlight, and the next question's own.
+            .when(Boolean(ask.preview), (el) => el.child(v_flex().flex_1().min_w(0).px(10).py(8).rounded(8)
+              .overflow_hidden().bg(t.background).border_1().border_color(t.border)
+              .font_family(MONO).text_size(body() * 0.75).text_color(t.foreground)
+              .children(ask.preview.map((l) => div().whitespace_nowrap().child(l || "\u00a0")))))
           : h_flex().w_full().flex_wrap().gap(7).items_center().children(ask.options.map(option)))))
+      .when(Boolean(menu), (el) => el.child(v_flex().w_full().max_w(column(this.width)).p(4).rounded(14)
+        .bg(t.canvas).border_1().border_color(t.input).children(menu.list.map(command))))
       .child(v_flex().w_full().max_w(column(this.width)).px(12).py(8).gap(7).rounded(14)
         .bg(t.canvas).border_1().border_color(t.input)
         .when(Boolean(this.files.length), (el) => el.child(thumbs))
@@ -1013,7 +1225,20 @@ export default class Chat extends View {
           // The row is as tall as the send button, so the text centres itself against it rather
           // than sitting on the baseline the button's bottom edge sets.
           .child(div().flex_1().min_w(0).self_center().relative().text_size(body()).text_color(t.foreground)
-            .child(Textarea.new(this.input).w_full().token((ctx) => div()
+            // With a question up and the box empty, ↑ and ↓ move through its options, as in the
+            // terminal. The box takes those keys itself, so they are bound in a context of their
+            // own (see init), which is only here while that is so.
+            .when(Boolean(ask) && !(this.last ?? "").trim(), (el) => el.key_context(ASK_KEYS))
+            .when(Boolean(menu), (el) => el.key_context(SLASH_KEYS))
+            .on_action("chat:slash-up", (_e, cx) => { this.slashStep(-1); cx.notify(); })
+            .on_action("chat:slash-down", (_e, cx) => { this.slashStep(1); cx.notify(); })
+            .on_action("chat:slash-take", (_e, cx) => { if (menu) { this.takeSlash(menu.list[menu.on].name); cx.notify(); } })
+            .on_action("chat:slash-shut", (_e, cx) => { this.slashShut = this.last; cx.notify(); })
+            .on_action("chat:ask-up", (_e, cx) => cx.spawn((cx) => this.step("up", cx)))
+            .on_action("chat:ask-down", (_e, cx) => cx.spawn((cx) => this.step("down", cx)))
+            .child(Textarea.new(this.input).w_full().token((ctx) => String(ctx?.token?.id ?? "").startsWith("slash")
+              ? div().text_color(blue).child(String(ctx.token.text ?? ""))
+              : div()
               .px(4).rounded(4).bg(t.hover).font_family(MONO).text_size(body() * 0.9).text_color(ink)
               .child(String(ctx?.token?.text ?? "").replace(/`/g, ""))))
             .when(Boolean(ghost), (el) => el.child(div().absolute().left(2).right_0().top_0()
@@ -1044,8 +1269,8 @@ export default class Chat extends View {
     this.markEmpty(a.terminal, blank);
     if (blank) return root.child(this.empty(t, a)).child(this.composer(t));
     if (log.err) return root.child(this.middle(t, log.err, log.path ?? "")).child(this.composer(t));
-    return root.child(v_flex().relative().flex_1().min_h(0)
-      .child(this.feed(t, log, a))
-      .child(v_flex().absolute().left_0().right_0().bottom_0().child(this.composer(t))));
+    // The conversation ends where the reply box starts: scrolled up, it is cut off above the box
+    // rather than passing behind it, and its scrollbar stops there too.
+    return root.child(this.feed(t, log, a)).child(this.composer(t));
   }
 }

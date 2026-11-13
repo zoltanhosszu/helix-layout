@@ -1,4 +1,4 @@
-// The line under the conversation: who is answering, with what, and under which permission mode.
+// The line under the conversation: the model answering, and under which permission mode.
 // All three belong to the agent the work area is showing, and all three are read from its session
 // log by the `chat` mod, which is the one that opens it — this draws what that mod publishes
 // (`chat.meta`), so nothing is read twice. An empty conversation shows the line itself, under the

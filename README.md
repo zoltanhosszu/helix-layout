@@ -9,7 +9,9 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   open), with the reply box and a card for the agent's questions — a permission prompt with the
   exact command, or a multiple-choice question with each option's description — answered with 1–9,
   Enter, or (for a question) a typed reply. An empty conversation shows the agent's logo with the
-  footer's line under it. The logos are in `mods/chat/logos`.
+  footer's line under it. Commands run with `!` show as code, without their output. Typing `/`
+  offers Claude Code's commands and the agent machine's skills (`commands.js`). The logos are in
+  `mods/chat/logos`.
 - `mods/work-header` — the window header: the agent's name, Files and Changes, its pull request
   (the one Claude Code linked to the conversation, else the branch's), a dev server it started, and
   the Chat | Terminal switch.
@@ -17,12 +19,11 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
 - `mods/spaces-favicon` — the spaces list (a clone of Herdr's `spaces`), grouped by machine: each
   machine's CPU and memory load, each web app's favicon, and the tabs under their space with the
   agent's logo, its pull request and branch (where the agent works, which can be a worktree its
-  terminal never moved to), and its status. A "done" read in the chat counts as seen. Its icons are
-  in `icons/`.
-- `mods/dev-servers` — the dev servers running on every machine, under the spaces: a process of
-  yours listening on a port that answers HTTP, started from a folder under your home. Each row
-  names its project and branch and opens at the machine's Tailscale address (Tailscale Serve's,
-  when it publishes the port); Basecamp opens at an account, past Launchpad's sign-in.
+  terminal never moved to), its dev server's port, and its status. A globe on the row opens the dev
+  server the tab's terminal started (a process of yours listening on a port that answers HTTP,
+  started from a folder under your home, since the conversation began), at the machine's Tailscale
+  address; Basecamp opens at an account, past Launchpad's sign-in. A "done" read in the chat counts
+  as seen. Its icons are in `icons/`.
 - `mods/quiet-toast` — keeps in-app banners off (sounds stay); the layout names it as its `toast`.
 - `mods/chrome-plain` — the sidebar's top (a clone of Herdr's `workspace-chrome`): search and
   settings, without the brand badge, Add machine or the sidebar toggle. It and the spaces list wear the sidebar's own

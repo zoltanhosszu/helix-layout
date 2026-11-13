@@ -1,4 +1,4 @@
-// The agent's line — who is answering, with what, and under which permission mode — as the footer
+// The agent's line — which model is answering, and under which permission mode — as the footer
 // draws it, and as an empty conversation draws it under the agent's logo instead (chat mod).
 // The same file is in both mods — one cannot import from the other's folder — so a change to
 // either goes into the other too.
@@ -66,7 +66,7 @@ export function agentLogo(p, t, size) {
 function picker(t, part, p, hover) {
   const rows = 4;   // four models, four modes
   const extra = part.pick === "model" ? 9 + 21 + EFFORT_ROWS * 29 : 0;   // the effort list under the models
-  return div().id(`foot-${part.pick}`).px(6).h(22).flex().items_center().rounded(5)
+  return div().id(`foot-${part.pick}`).px(8).h(28).flex().items_center().rounded(6).text_size(14)
     .cursor_pointer().hover((st) => st.bg(hover))
     .tooltip(part.pick === "model" ? "Switch model" : "Switch permission mode")
     .on_click(() => openOverlay({ mod: "footer-pick", kind: "popup", width: 200, height: 44 + rows * 29 + 24 + extra,
@@ -86,13 +86,13 @@ export function agentLine(t, p, hover) {
   // The model and the mode of a Claude Code agent open a menu that switches them; while it is
   // asking you something, a keystroke would answer that instead, so they stay plain text then.
   const switchable = kind === "Claude" && p?.status !== "blocked";
+  // The agent's own name ("Claude") is left out: the logo beside the conversation already says it.
   const parts = [
-    kind && { text: kind },
     model && { text: model, pick: "model", current: modelName(meta.model), effort: meta.effort },
     mode && { text: mode, pick: "mode", current: meta.mode },
   ].filter(Boolean);
   if (!parts.length) return null;
   const row = h_flex().gap(4).items_center().text_color(t.foreground);
-  for (const part of parts) row.child(switchable && part.pick ? picker(t, part, p, hover) : div().px(6).child(part.text));
+  for (const part of parts) row.child(switchable && part.pick ? picker(t, part, p, hover) : div().px(8).text_size(14).child(part.text));
   return row;
 }

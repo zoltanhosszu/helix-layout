@@ -150,6 +150,12 @@ with open(path, "rb") as f:
         if not raw.endswith(b"\\n"):
             break                      # a line still being written: leave it for the next read
         pos += len(raw)
+        # When the conversation began: the first time written in it. Only the first read starts
+        # at the top, and what it finds stays (a later read's meta is laid over, never replaces).
+        if mode == "head" and "started" not in meta:
+            m = re.search(rb'"timestamp":"([^"]+)"', raw[:4000])
+            if m:
+                meta["started"] = m.group(1).decode()
         if len(raw) > MAX_LINE:
             continue
         if (b'"type":"user"' not in raw and b'"type":"assistant"' not in raw
@@ -620,6 +626,7 @@ export class Log {
     this.ended = false;
     if (e.type === "user") {
       const c = e.message?.content;
+      if (this.shell(e, typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => b.text ?? "").join("") : "")) return;
       if (typeof c === "string") {
         const text = userText(c);
         if (text) this.push({ id: e.uuid, k: "user", text, images: 0 });
@@ -651,6 +658,23 @@ export class Log {
         this.changed = true;
       }
     }
+  }
+
+  // A command the person ran themselves ("! git pull") is logged as two messages of theirs: the
+  // command, then what it printed. The command shows as theirs, as code; its output, which the
+  // agent reads but nobody said, is left out.
+  shell(e, text) {
+    const s = String(text).trim();
+    const cmd = /^<bash-input>([\s\S]*?)<\/bash-input>$/.exec(s);
+    if (cmd) {
+      const line = cmd[1].trim();
+      const ticks = "`".repeat(Math.max(0, ...(line.match(/`+/g) ?? []).map((m) => m.length)) + 1);
+      // A command of several lines is a block, as markdown can't break a line inside backticks.
+      const text = line.includes("\n") ? `\`\`\`sh\n${line}\n\`\`\`` : `${ticks} ! ${line} ${ticks}`;
+      this.push({ id: e.uuid, k: "user", text, images: 0 });
+      return true;
+    }
+    return /^<bash-(stdout|stderr)>/.test(s);
   }
 
   // A tool's answer, which only marks the call it belongs to. An id from before the read window

@@ -35,16 +35,6 @@
                 "weight": 1
               },
               "min": 90
-            },
-            {
-              "id": "servers",
-              "type": "block",
-              "content": {
-                "mod": "dev-servers"
-              },
-              "size": {
-                "px": 0
-              }
             }
           ]
         }

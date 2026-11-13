@@ -38,7 +38,7 @@ export default class WorkspaceChrome extends View {
     const collapsed = narrow();
     if (props()?.footer) {
       const row = (id, icon, label, dim, action) => h_flex().id(id).h(28).px(8).gap(9).items_center().rounded(8)
-        .text_color(dim ? t.dim : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer()
+        .text_color(dim ? t.dim : t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click(action).child(svg(`mods/chrome-plain/${icon}.svg`).size(14))
         .when(!collapsed, el => el.child(label));
       return v_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border).px(8).pt(4).pb(8).text_size(14)
@@ -52,7 +52,7 @@ export default class WorkspaceChrome extends View {
     // Each is a 32px target lit across all of it under the pointer, like the sidebar's chevrons and
     // + buttons; negative margins keep the 24px icons where the design puts them.
     const icon = (id, name, tip, action, extra) => div().id(id).relative().w(32).h(32).mx(-4).my(-4).flex_none()
-      .flex().items_center().justify_center().rounded(6).cursor_pointer()
+      .flex().items_center().justify_center().rounded(6)
       .hover(s => s.bg("#ffffff1a")).tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action)
       .child(svg(`mods/spaces-favicon/icons/${name}.svg`).size(24).text_color("#ffffff"))

@@ -11,12 +11,12 @@ import { v_flex, h_flex, TextView } from "gpui-base";
 // made every prose row about a third too tall, which is what the gaps between messages were.
 // What the chat is meant to measure on screen. The app multiplies a mod's pixels by the person's
 // zoom, so every size here is divided by it: 14 px of text stays 14 px of text at any zoom.
-export const SCREEN = { body: 18, column: 800, tail: 140 };
+export const SCREEN = { body: 18, column: 800, tail: 24 };
 
 // Set from the zoom on every render (scale below). Everything is proportional to the body size, so
 // the chat keeps its proportions whatever the text is set to.
 let BODY = 14, LH = 22, CODE_FS = 12, CODE_LH = 18, SMALL = 12, CHIP = 30, PAD_X = 28, PAD_Y = 20, GAP = 10;
-let TAIL = 140;   // empty space after the last message, so it rests clear of the reply box
+let TAIL = 24;    // empty space after the last message, so it rests clear of the reply box
 export let GUTTER = 22;
 
 /** Ratios measured off the drawn window: a line steps 1.61× the text size, a code line 1.25×, and
