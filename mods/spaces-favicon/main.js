@@ -815,8 +815,10 @@ export default class Spaces extends View {
   panelList(children) {
     // The panel is a lighter sheet with its top-left corner rounded, set into the sidebar.
     return v_flex().id("panel-list").flex_1().min_w(0).h_full().gap(SECTION).pb(16)
-      // Outlined on its top and left only: on the right it meets the conversation directly.
-      .bg(W05).border_t(1).border_l(1).border_color(W15).rounded_tl(12).overflow_y_scrollbar().children(children);
+      // Outlined on its top, left and bottom: on the right it meets the conversation directly. Its
+      // left corners are rounded alike, and it stops 4px above the window's foot (see render).
+      .bg(W05).border_t(1).border_l(1).border_b(1).border_color(W15).rounded_tl(12).rounded_bl(12)
+      .overflow_y_scrollbar().children(children);
   }
 
   /** One space in the panel: its name and a chevron that folds it (when the panel lists a whole
@@ -923,10 +925,10 @@ export default class Spaces extends View {
       : h_flex().size(ICON).flex_none().rounded(4).bg(fill).items_center().justify_center()
         .text_size(12).map(strong).text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?");
     // Unless it is the one picked (its tabs, with their own marks, are in the panel then), a space
-    // with an agent working, waiting on you or done wears that status as a dot on the avatar's
-    // corner, ringed in the rail's colour to sit cleanly on it.
+    // with an agent waiting on you or done wears that status as a dot on the avatar's corner, ringed
+    // in the rail's colour to sit cleanly on it. Working is left to the rows: it says nothing to act on.
     const status = pick.space === w.id ? null : this.spaceStatus(w);
-    const badge = STATUS[status]
+    const badge = status === "blocked" || status === "done"
       ? div().absolute().right(7).top(7).size(10).rounded(5).border_2().border_color(t.chrome).bg(STATUS[status][1])
       : null;
     return this.cell(`space-${w.id}`, pick.space === w.id, avatar)
@@ -981,7 +983,9 @@ export default class Spaces extends View {
     const title = pick.space ? sp.find((x) => x.id === pick.space)?.name ?? "" : pick.machine ?? "This computer";
     if (shared(TITLE) !== title) setShared(TITLE, title);
     // Narrowed to the rail's width, the sidebar is the rail alone.
-    return h_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+    // A 4px band of the sidebar's own navy along the window's foot, under the panel as under the
+    // conversation (mods/work-footer draws its half).
+    return h_flex().size_full().min_h(0).pb(4).bg(t.chrome).text_size(13)
       .child(this.rail(t, rows))
       .when(!narrow(), (el) => el.child(this.panel(t, rows)));
   }

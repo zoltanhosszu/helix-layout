@@ -4,7 +4,7 @@
 // branch's pull request, a dev server it started, and Chat | Terminal — so the conversation starts
 // at its first message. The switch is the layout's stack (STACK/CHAT/TERM), as in the chat mod.
 
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, focused, theme, run, layout, exec, shared, setShared, spaces, nextCommand, window as win } from "herdr";
 
@@ -23,22 +23,9 @@ const STACK = "main", CHAT = "main-chat", TERM = "main-term";
 const MODE = "chat.mode";           // the half the person last asked for, shared with the chat mod
 const SERVERS = "chat.servers";     // folder → its dev server, published by the chat mod
 const RUNNING = "chat.running";     // terminals running an agent, published by the spaces list
-const SEEN = "chat.seen";           // agents whose finished turn has been read in the chat, same source
-const WORKING = "chat.working";     // statusless agents mid-turn, read off their screen by that list
 const PR_MS = 60000;                // between asking GitHub about the branch's pull request
 const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
 const META = "chat.meta";          // terminal → what its log says, the linked pull request among it
-const PROGRAMS = "chat.programs";  // terminal → program found running there, for one that reports nothing
-// The icon for an agent Herdr's program table does not name: by what Herdr calls it, or by the
-// program the spaces list found. Each is one of Herdr's own icons (icons/<name>.svg).
-// Each is one colour, so it is drawn as a vector in that colour (svg) — an image of an SVG is
-// rasterized at the file's own small size and goes blurry when drawn bigger.
-const LOGOS = {
-  "claude-code": ["claude", "#d97757"], claude: ["claude", "#d97757"], codex: ["codex", "#ffffff"],
-  cursor: ["cursor", "#ffffff"], "cursor-agent": ["cursor", "#ffffff"],
-};
-const ICON_FOR = { "claude-code": "claude", claude: "claude", codex: "codex", amp: "amp", cursor: "cursor",
-  "cursor-agent": "cursor", pi: "pi", opencode: "opencode" };
 // The repo's main checkout for a folder (its worktrees share one git directory), or nothing for a
 // folder outside git.
 const MAIN_CHECKOUT = `cd "$0" 2>/dev/null || exit 1; d=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 2; `
@@ -195,20 +182,6 @@ export default class Header extends View {
       .child(svg(icon).size(20));
   }
 
-  /** The agent's own icon, before its name: Herdr's, from its program table, as the pane header
-   *  draws it; for a claude started by hand (whose process may not even be called claude), the
-   *  one for the program it turned out to be. */
-  icon(p, t) {
-    if (!this.isAgent(p)) return null;
-    // A logo given for the layout comes first (mods/chat/logos, as the empty conversation uses).
-    const given = LOGOS[p.app ?? ""] ?? LOGOS[(shared(PROGRAMS) ?? {})[p.terminal] ?? ""];
-    if (given) return svg(`mods/chat/logos/${given[0]}.svg`).size(18).flex_none().text_color(given[1]);
-    const own = p.program?.icon;
-    if (own) return p.program.tint ? svg(own).size(15).flex_none().text_color(t.foreground) : image(own).w(15).h(15).flex_none();
-    const name = ICON_FOR[p.app ?? ""] ?? ICON_FOR[(shared(PROGRAMS) ?? {})[p.terminal] ?? ""];
-    return name ? svg(`icons/${name}.svg`).size(15).flex_none().text_color(t.foreground) : null;
-  }
-
   chip(t, id, label, tip, action, icon) {
     // Sized and set like the Chat | Terminal control beside it.
     return div().id(id).flex_none().px(12).h(34).gap(8).flex().items_center().rounded(8)
@@ -224,31 +197,13 @@ export default class Header extends View {
   render() {
     const t = skin();
     const p = this.pane();
-    // An agent found by looking at what runs in the terminal (started from the + menu, or by hand)
-    // goes by its program's name too, not the terminal's title.
-    const name = (p && (((p.program?.agent || this.isAgent(p)) && p.program?.name) || p.title)) || "Herdr";
     const server = (shared(SERVERS) ?? {})[p?.cwd ?? ""] ?? null;
-    // An agent started by hand reports no status, so the spaces list reads its screen instead.
-    const working = p?.status === "working" || (shared(WORKING) ?? []).includes(p?.terminal);
-    // Herdr clears a "done" when the agent's terminal comes on screen; reading the same turn in
-    // the chat counts too, and the spaces list keeps that tally (see its lookSeen).
-    const done = p?.status === "done" && !(shared(SEEN) ?? []).includes(p.terminal);
     // The Chat | Terminal control is 34px tall, centred in the 50px above the bar's bottom line, so
     // 8px clear of the top: the right edge keeps the same 8px.
     return h_flex().id("work-header").size_full().pl(16).pr(8).gap(10).items_center()
       .bg(t.chrome).border_b(1).border_color(t.border).text_size(12.8)
-      // A slot of its own, so the name does not shift as the status comes and goes.
-      .when(working || done, (el) => el.child(h_flex().w(14).flex_none().items_center().justify_center()
-        .when(working, (e2) => e2.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
-        .when(done, (e2) => e2.child(div().size(7).rounded(4).bg(t.done)))))
-      .when(p?.status === "blocked", (el) => el.child(div().flex_none().px(7).h(18).flex().items_center().rounded(5)
-        .bg(`${t.blocked}26`).text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
-      .when(Boolean(this.icon(p, t)), (el) => el.child(this.icon(p, t)))
-      // The sidebar's size for a name, in the Display family's real Medium (the UI's variable
-      // "SF Pro" draws its in-between weights as bold).
-      .child(div().flex_none().max_w(320).truncate().text_size(16).font_family("SF Pro Display").font_medium()
-        .text_color(t.foreground).child(name))
-      // The folder is in the footer now; this keeps the buttons on the right.
+      // The agent's name, logo and status are in the footer, by the reply box; this keeps the
+      // buttons on the right.
       .child(div().flex_1())
       .child(this.panelButton(t, "files", "Files", "mods/files/file.svg"))
       .child(this.panelButton(t, "changes", "Changes", "mods/changes/changes.svg"))

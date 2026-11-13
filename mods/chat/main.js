@@ -30,7 +30,7 @@ const HINT_MS = 2500;               // how often the agent's own prompt line is 
 // line is told from the history.
 const PROMPT = "\u276f\u00a0";
 const EMPTY = "chat.empty";
-const INSET = "chat.inset";         // the reply box's right edge, in from this half's own, for the footer
+const SEEN = "chat.seen";           // agents whose finished turn has been read here, kept by the spaces list
 const ASK_KEYS = "ChatAsk";   // key context of the reply box while a question is up and it is empty   // terminals shown empty here, whose footer line moves into the view
 const RULE = /^[\u2500\u2501\u2550_-]{8,}$/;
 // A question the agent is waiting on: "❯ 1. Yes" / "  2. No", under the line that asks it. Only
@@ -236,6 +236,8 @@ function insertedNewline(now, was) {
 // panel's colour (layouts/Helix.json) and this draws the sheet on it, rounded on that one corner.
 const PANE = { radius: 12 };
 const EDGE_LINE = "#3f4452";
+const FOOT = "#111729";           // the header's navy, in the band along the window's right edge
+const PANEL = "#1d2334";          // the sidebar panel's colour (5% white over that navy)
 
 const folder = (cwd) => {
   if (!cwd) return "";
@@ -1131,12 +1133,30 @@ export default class Chat extends View {
       .child(Scrollbar.vertical(id).absolute().inset_0());
   }
 
-  composer(t) {
+  /** The line under the reply box, across its width: at its start the agent's status (a dot once
+   *  it is done, "Needs you" while it waits), logo and name; at its end the model and the
+   *  permission mode, which open the switches for them. An empty conversation shows that end under
+   *  the agent's logo instead, so here it is left out. */
+  agentRow(t, a, blank) {
+    if (!a) return null;
+    const name = a.program?.name || a.title || "Agent";
+    const done = a.status === "done" && !(shared(SEEN) ?? []).includes(a.terminal);
+    const logo = agentLogo(a, t, 16);
+    const who = h_flex().flex_none().min_w(0).px(8).h(28).gap(6).items_center().text_size(14).text_color(t.foreground)
+      .when(done, (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
+      .when(a.status === "blocked", (el) => el.child(div().flex_none().px(7).h(18).flex().items_center().rounded(5)
+        .bg(`${t.blocked}26`).text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
+      .when(Boolean(logo), (el) => el.child(logo))
+      .child(div().min_w(0).max_w(320).truncate().child(name));
+    const line = blank ? null : agentLine(t, a, t.hover);
+    return h_flex().w_full().max_w(column(this.width)).h(28).items_center().text_size(12.8)
+      .child(who)
+      .child(div().flex_1())
+      .when(Boolean(line), (el) => el.child(line));
+  }
+
+  composer(t, blank = false) {
     const empty = !(this.last ?? "").trim() && !this.files.length;
-    // How far the reply box's right edge stands in from this half's: the footer under the work
-    // area (mods/work-footer) ends its line there, so the two share an edge.
-    const inset = Math.round((this.width - Math.min(column(this.width), this.width - SCREEN.body * 2)) / 2);
-    if (this.width && shared(INSET) !== inset) setShared(INSET, inset);
     // The placeholder is drawn here rather than by the box, so that offering the agent's own
     // prompt line in its place needs no opaque patch over the box — which is what was hiding the
     // caret. Nothing is painted over: the caret sits in the 2px left of the text.
@@ -1190,7 +1210,7 @@ export default class Chat extends View {
         .hover((st) => st.border_color(t.blocked))
         .on_click((_e, cx) => { this.files = this.files.filter((x) => x !== f); cx.notify(); })
         .child(image(f.src).size(44))));
-    return v_flex().id("chat-composer").w_full().flex_none().px(SCREEN.body).pt(12).pb(12).gap(5).items_center()
+    return v_flex().id("chat-composer").w_full().flex_none().px(SCREEN.body).pt(12).pb(6).gap(5).items_center()
       // Clicking anywhere around the box takes the keyboard; clicking a message no longer does,
       // so a selection in the conversation is left alone.
       .on_click(() => this.input.focus())
@@ -1253,14 +1273,22 @@ export default class Chat extends View {
               .text_color(t.dim).truncate().child(ghost))))
           .when(Boolean(offer), (el) => el.child(use))
           .child(send)))
-      .when(Boolean(this.note), (el) => el.child(div().w_full().max_w(column(this.width)).text_size(body() * 0.85).text_color(t.blocked).child(this.note)));
+      .when(Boolean(this.note), (el) => el.child(div().w_full().max_w(column(this.width)).text_size(body() * 0.85).text_color(t.blocked).child(this.note)))
+      .when(Boolean(this.agent()), (el) => el.child(this.agentRow(t, this.agent(), blank)));
   }
 
   // The sidebar panel's top line carries straight on across the top of this half, the rounded
   // sheet sitting under it: its 15% white, laid over the panel's colour, as a solid colour (there is
   // no panel under this one).
+  // Along the top, the right and the foot, the line turns round the sheet's rounded right corners,
+  // with a 4px band of the header's navy beyond it at the window's right edge and its foot. The
+  // frame carrying the line is square on its left, so the line stays straight over the sheet's
+  // left corners, and wears the sidebar panel's colour, which is what shows in their notches.
   render() {
-    return v_flex().size_full().border_t(1).border_color(EDGE_LINE).child(this.sheet());
+    return v_flex().size_full().pr(4).pb(4).bg(FOOT)
+      .child(v_flex().w_full().flex_1().min_h(0).bg(PANEL)
+        .border_t(1).border_r(1).border_b(1).border_color(EDGE_LINE).rounded_tr(PANE.radius).rounded_br(PANE.radius)
+        .child(this.sheet()));
   }
 
   sheet() {
@@ -1268,7 +1296,8 @@ export default class Chat extends View {
     scale(Number(settings()?.zoom) || 1);
     const a = this.agent();
     const root = v_flex().id("chat-root").w_full().flex_1().min_h(0).overflow_hidden()
-      .bg(t.background).text_color(t.foreground).rounded_tl(PANE.radius)
+      .bg(t.background).text_color(t.foreground)
+      .rounded_tl(PANE.radius).rounded_tr(PANE.radius - 1).rounded_bl(PANE.radius).rounded_br(PANE.radius - 1)
 
       .on_size_change((size, cx) => {
         if (Math.abs((size?.width ?? 0) - this.width) > 1) { this.width = size.width; cx.notify(); }
@@ -1282,7 +1311,7 @@ export default class Chat extends View {
     const log = this.log(a);
     const blank = log.waiting || (!log.err && !log.rows.length);
     this.markEmpty(a.terminal, blank);
-    if (blank) return root.child(this.empty(t, a)).child(this.composer(t));
+    if (blank) return root.child(this.empty(t, a)).child(this.composer(t, true));
     if (log.err) return root.child(this.middle(t, log.err, log.path ?? "")).child(this.composer(t));
     // The conversation ends where the reply box starts: scrolled up, it is cut off above the box
     // rather than passing behind it, and its scrollbar stops there too.
