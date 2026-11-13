@@ -24,7 +24,6 @@ const MODE = "chat.mode";           // the half the person last asked for, share
 const SERVERS = "chat.servers";     // folder → its dev server, published by the chat mod
 const RUNNING = "chat.running";     // terminals running an agent, published by the spaces list
 const PR_MS = 60000;                // between asking GitHub about the branch's pull request
-const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
 const META = "chat.meta";          // terminal → what its log says, the linked pull request among it
 // The repo's main checkout for a folder (its worktrees share one git directory), or nothing for a
 // folder outside git.
@@ -47,7 +46,7 @@ const machineOf = (address) => (address && address.includes("/") ? address.slice
 
 export default class Header extends View {
   init(_props, cx) {
-    this.pr = null;
+    this.prs = new Map();   // prKey(pane) -> { pr, at }: each place's pull request, as last asked
     cx.timer.every(2000, (cx) => cx.spawn((cx) => this.checkPr(cx)));
     cx.spawn((cx) => this.checkPr(cx));
     // "work-header.new_tab" (⌘T in keys.json): a terminal in a new tab of the shown space.
@@ -93,17 +92,33 @@ export default class Header extends View {
   /** The pull request the header offers: the one the agent's conversation is linked to, which is
    *  the one Claude Code's own status line names (published by the chat mod with the rest of what
    *  its log says), else the one for the pane's branch, from the checkout itself. */
+  /** Which pull request a pane's would be, as a cache key: the branch on its machine, and the one
+   *  its conversation is linked to. Every tab on one branch shares the answer, asked once a minute
+   *  however many of them there are or however often they are switched between. Null where there
+   *  is none to ask about. Only an agent's tab offers one: a plain terminal sitting in a repo is not
+   *  working on its pull request. */
+  prKey(p) {
+    if (!this.isAgent(p)) return null;
+    const linked = (shared(META) ?? {})[p?.terminal ?? ""]?.pr?.url ?? "";
+    if (!p?.cwd || (!p?.branch && !linked)) return null;
+    return `${machineOf(p.terminal) ?? ""}|${p.branch ?? ""}|${linked}`;
+  }
+
+  /** The pull request for the pane on screen: only ever its own, so one shown for another tab
+   *  never lingers after switching away from it. */
+  shownPr() {
+    const key = this.prKey(this.pane());
+    return key ? this.prs.get(key)?.pr ?? null : null;
+  }
+
   async checkPr(cx) {
     const p = this.pane();
+    const key = this.prKey(p);
+    if (!key) return;
     const linked = (shared(META) ?? {})[p?.terminal ?? ""]?.pr?.url ?? "";
-    const key = `${p?.cwd ?? ""}|${p?.branch ?? ""}|${linked}`;
-    if (!p?.cwd || (!p?.branch && !linked)) {
-      if (this.pr) { this.pr = null; cx.notify(); }
-      return;
-    }
-    if (key === this.prKey && Date.now() - (this.prAt ?? 0) < PR_MS) return;
-    this.prKey = key;
-    this.prAt = Date.now();
+    const known = this.prs.get(key);
+    if (known && Date.now() - known.at < PR_MS) return;
+    this.prs.set(key, { pr: known?.pr ?? null, at: Date.now() });
     let pr = null;
     try {
       const r = await exec("gh", ["pr", "view", ...(linked ? [linked] : []), "--json", "url,number,title,state,isDraft"],
@@ -117,7 +132,9 @@ export default class Header extends View {
     // A linked one is offered even when GitHub can't be asked about it, as Claude Code does.
     const link = (shared(META) ?? {})[p.terminal ?? ""]?.pr;
     if (!pr && linked && link) pr = { url: link.url, number: link.number, title: "", state: "" };
-    if (JSON.stringify(pr) !== JSON.stringify(this.pr)) { this.pr = pr; cx.notify(); }
+    const was = this.prs.get(key)?.pr ?? null;
+    this.prs.set(key, { pr, at: Date.now() });
+    if (JSON.stringify(pr) !== JSON.stringify(was)) cx.notify();
   }
 
   openUrl(url) {
@@ -197,7 +214,9 @@ export default class Header extends View {
   render() {
     const t = skin();
     const p = this.pane();
-    const server = (shared(SERVERS) ?? {})[p?.cwd ?? ""] ?? null;
+    // An agent's dev server, from its conversation; a plain terminal in the same folder has none.
+    const server = this.isAgent(p) ? (shared(SERVERS) ?? {})[p?.cwd ?? ""] ?? null : null;
+    const pr = this.shownPr();
     // The Chat | Terminal control is 34px tall, centred in the 50px above the bar's bottom line, so
     // 8px clear of the top: the right edge keeps the same 8px.
     return h_flex().id("work-header").size_full().pl(16).pr(8).gap(10).items_center()
@@ -207,9 +226,9 @@ export default class Header extends View {
       .child(div().flex_1())
       .child(this.panelButton(t, "files", "Files", "mods/files/file.svg"))
       .child(this.panelButton(t, "changes", "Changes", "mods/changes/changes.svg"))
-      .when(Boolean(this.pr), (el) => el.child(this.chip(t, "head-pr", `#${this.pr.number}`,
-        this.pr.title || this.pr.url, () => this.openUrl(this.pr.url),
-        svg("mods/work-header/pr.svg").size(16).text_color(t[PR_TINT[this.pr.state] ?? "muted"] ?? t.muted))))
+      .when(Boolean(pr), (el) => el.child(this.chip(t, "head-pr", `#${pr.number}`,
+        pr.title || pr.url, () => this.openUrl(pr.url),
+        svg("mods/work-header/pr.svg").size(16).text_color("#ffffff"))))
       .when(Boolean(server), (el) => el.child(this.chip(t, "head-server", "Open server", server,
         () => this.openUrl(server))))
       .when(this.isAgent(p), (el) => el.child(this.segmented(t)));

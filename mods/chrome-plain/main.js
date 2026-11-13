@@ -46,12 +46,13 @@ export default class WorkspaceChrome extends View {
           .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent))));
       // Add machine is left out; the machines list in Settings adds one too.
     }
-    // The sidebar's top row: the window's own buttons, then the name of the machine or space the
-    // panel below shows (published by mods/spaces-favicon), on the same edge as the panel's text —
+    // The sidebar's top row: the window's own buttons, then the name of the machine the panel below
+    // shows (published by mods/spaces-favicon), on the same edge as the panel's text —
     // 88px in: the 64px rail, the panel's 8px and a row's 16px. Search and Settings live at the
     // foot of the rail.
     const title = shared("sidebar.title") ?? "";
-    return h_flex().size_full().bg(t.chrome).pl(88).pr(16).items_center()
-      .when(!collapsed && Boolean(title), (el) => el.child(div().min_w(0).truncate().text_size(16).text_color("#ffffff").child(title)));
+    // A new space is the New under the machine's spaces in the panel (mods/spaces-favicon).
+    return h_flex().size_full().bg(t.chrome).pl(88).pr(8).gap(8).items_center()
+      .when(!collapsed && Boolean(title), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(16).text_color("#ffffff").child(title)));
   }
 }

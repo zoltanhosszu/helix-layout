@@ -8,11 +8,11 @@
 // the screen is wrapped to the pane and scrolled away, the log is the whole conversation.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle, EditorState } from "gpui-base";
 import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand, notify, window as win } from "herdr";
 import { Log, findServer, machineOf } from "./log.js";
 import { Commands } from "./commands.js";
-import { column, rowHeight, rowView, scale, body, SCREEN } from "./ui.js";
+import { column, rowHeight, rowView, scale, body, box, codeFontSize, SCREEN } from "./ui.js";
 import { agentLine, agentLogo } from "./line.js";
 
 const STACK = "main", CHAT = "main-chat", TERM = "main-term";
@@ -176,6 +176,10 @@ export function screenModel(lines) {
 // A long command shows its first lines until asked for all of it: a heredoc can run to hundreds.
 // A font by name: the generic "monospace" is not resolved here and falls back to the UI font.
 const MONO = "Menlo";
+// A fence's language as the code view names it.
+const CODE_LANG = { js: "javascript", jsx: "javascript", mjs: "javascript", ts: "typescript", tsx: "typescript",
+  rb: "ruby", py: "python", sh: "bash", shell: "bash", zsh: "bash", console: "bash", yml: "yaml",
+  rs: "rust", md: "markdown", htm: "html", erb: "html", golang: "go", "c++": "cpp", cs: "csharp" };
 const CODE_LINES = 8, CODE_CHARS = 700;
 function clip(code, open) {
   const lines = String(code).split("\n");
@@ -240,6 +244,7 @@ const PANE = { radius: 12 };
 const EDGE_LINE = "#3f4452";
 const FOOT = "#111729";           // the header's navy, in the band along the window's right edge
 const PANEL = "#1d2334";          // the sidebar panel's colour (5% white over that navy)
+const SHEET = { light: "#fcfdfe", dark: "#11141c" };   // the conversation's own background, not the theme's
 
 const folder = (cwd) => {
   if (!cwd) return "";
@@ -267,6 +272,7 @@ export default class Chat extends View {
     this.files = [];           // images pasted into this message, waiting to go with it
 
     this.asks = new Map();     // terminal -> { at, ask }: the question last read on its screen
+    this.codes = new Map();    // code row id -> its highlighted view (see syncCode)
     this.input = TextareaState.new({ placeholder: "", rows: 1 });
     this.input.set_auto_grow(1, 8);
     this.input.on("change", (_e, cx) => {
@@ -511,6 +517,7 @@ export default class Chat extends View {
       if (this.shown() && await this.readHint(a)) cx.notify();
       const log = this.log(a);
       const changed = await log.pull();
+      if (this.syncCode(log)) cx.notify();
       this.settle(log);
       this.publishMeta(a, log);
       await this.checkServer(findServer(log.rows), a, cx);
@@ -1035,6 +1042,52 @@ export default class Chat extends View {
     if (text) this.toClipboard(String(text), cx);
   }
 
+  /** Each fenced block of the shown conversation gets Herdr's code view: highlighted in the
+   *  theme's colours, read-only, no line numbers or folding. A view is retained state, made here
+   *  (not while drawing) and kept by row; one whose row has gone is released, and all are made
+   *  again when the theme turns light or dark. True when any was made or let go. */
+  syncCode(log) {
+    const t = theme();
+    const mode = settings()?.dark ? "dark" : "light";
+    let moved = false;
+    if (this.codeMode !== mode) {
+      for (const st of this.codes.values()) { try { st.release(); } catch { /* gone */ } }
+      this.codes.clear();
+      this.codeMode = mode;
+      moved = true;
+    }
+    const want = new Set();
+    for (const row of log.rows) {
+      if (row.k !== "code") continue;
+      want.add(row.id);
+      if (this.codes.has(row.id)) { row.view = true; continue; }
+      try {
+        this.codes.set(row.id, EditorState.new({
+          language: CODE_LANG[String(row.lang ?? "").toLowerCase()] ?? (String(row.lang ?? "").toLowerCase() || "text"),
+          value: String(row.text ?? ""), readonly: true, line_numbers: false, folding: false, soft_wrap: false,
+          font_family: MONO, font_size: codeFontSize(),
+          syntax: {
+            keyword: t.ansi5, string: t.ansi2, "string.escape": t.ansi6, comment: t.dim, function: t.ansi4,
+            type: t.ansi3, number: t.ansi1, boolean: t.ansi1, constant: t.ansi6, variable: t.foreground,
+            operator: t.muted, punctuation: t.muted,
+          },
+        }));
+        // A click into the block would put a text caret in it: the keyboard goes back to the reply
+        // box instead (the click itself copies the block, see hit).
+        this.codes.get(row.id).on("focus", () => this.input.focus());
+        row.view = true;
+        moved = true;
+      } catch { /* this build can't: the block stays plain */ }
+    }
+    for (const [id, st] of this.codes) {
+      if (want.has(id)) continue;
+      try { st.release(); } catch { /* gone */ }
+      this.codes.delete(id);
+      moved = true;
+    }
+    return moved;
+  }
+
   /** A click on a code block copies it; on anything else it opens or folds that row. */
   hit(key, cx, rows) {
     const row = rows.find((r) => r.id === key);
@@ -1116,7 +1169,9 @@ export default class Chat extends View {
       : [...log.rows, ...mine];
     // A little empty space at the end of the scroll, so the newest message doesn't sit right on
     // the reply box.
-    rows.push({ k: "tail", id: "tail" });
+    // The reply box floats over the conversation's foot (render): the last row is room as tall as
+    // it, so the newest message comes to rest above the box rather than under it.
+    rows.push({ k: "tail", id: "tail", h: this.overlap() });
     const w = column(this.width);
     const id = `chat-feed-${log.address.replace(/[^A-Za-z0-9]/g, "-")}`;
     const sizes = rows.map((r) => rowHeight(r, w, this.open.has(r.id)));
@@ -1128,11 +1183,19 @@ export default class Chat extends View {
       .child(v_virtual_list(id, rows.length, sizes, (i) => rows[i].id, (range) => {
         if (range.end >= rows.length) this.follow = true;
         const out = [];
-        for (let i = range.start; i < range.end; i++) out.push(rowView(rows[i], t, w, this.open.has(rows[i].id)));
+        for (let i = range.start; i < range.end; i++) out.push(rowView(rows[i], t, w, this.open.has(rows[i].id), this.codes.get(rows[i].id)));
         return out;
       }).track_scroll(this.scroll).on_item_click((key, cx) => this.hit(key, cx, rows))
         .on_item_secondary_click((key, _e, cx) => this.copyRow(key, cx, rows)))
-      .child(Scrollbar.vertical(id).absolute().inset_0());
+      // The scrollbar stops where the reply box's area starts, though the conversation runs on under it.
+      .child(div().absolute().top(0).left(0).right(0).bottom(this.overlap())
+        .child(Scrollbar.vertical(id).absolute().inset_0()));
+  }
+
+  /** How much of the conversation the reply box's area covers: all of it but the strip under the
+   *  box, which the conversation stops above (render). */
+  overlap() {
+    return Math.max(0, (this.composerHeight ?? 0) - (this.footHeight ?? 0));
   }
 
   /** The line under the reply box, across its width: at its start the agent's status (a dot once
@@ -1216,7 +1279,14 @@ export default class Chat extends View {
         .hover((st) => st.border_color(t.blocked))
         .on_click((_e, cx) => { this.files = this.files.filter((x) => x !== f); cx.notify(); })
         .child(image(f.src).size(44))));
-    return v_flex().id("chat-composer").w_full().flex_none().px(SCREEN.body).pt(12).pb(6).gap(5).items_center()
+    // It floats over the conversation (render): nothing of its own is painted but the box, the cards
+    // above it and the strip under it, so the conversation shows round them as it scrolls by.
+    const sheet = settings()?.dark ? SHEET.dark : SHEET.light;
+    return v_flex().id("chat-composer").w_full().flex_none().pt(12).gap(5).items_center()
+      .on_size_change((size, cx) => {
+        const h = Math.round(size?.height ?? 0);
+        if (h && h !== this.composerHeight) { this.composerHeight = h; cx.notify(); }
+      })
       // Clicking anywhere around the box takes the keyboard; clicking a message no longer does,
       // so a selection in the conversation is left alone.
       .on_click(() => this.input.focus())
@@ -1251,9 +1321,16 @@ export default class Chat extends View {
               .children(ask.preview.map((l) => div().whitespace_nowrap().child(l || "\u00a0")))))
           : h_flex().w_full().flex_wrap().gap(7).items_center().children(ask.options.map(option)))))
       .when(Boolean(menu), (el) => el.child(v_flex().w_full().max_w(column(this.width)).p(4).rounded(14)
-        .bg(t.canvas).border_1().border_color(t.input).children(menu.list.map(command))))
-      .child(v_flex().w_full().max_w(column(this.width)).px(12).py(8).gap(7).rounded(14)
-        .bg(t.canvas).border_1().border_color(t.input)
+        .bg(box(t)).border_1().border_color(t.input).children(menu.list.map(command))))
+      // Rounded by half its one-line height (28px button, 8px above and below, 1px border: 46), so
+      // one line is a pill and more lines keep those same corners rather than growing round ends.
+      // The text and the send button are set in so neither runs into the curve.
+      .child(div().relative().w_full().max_w(column(this.width))
+        // Behind the box's lower half, the conversation's colour: the line under the box starts at
+        // its bottom edge, and without this the conversation showed in its rounded bottom corners.
+        .child(div().absolute().left(0).right(0).bottom(0).h(24).bg(sheet))
+        .child(v_flex().w_full().pl(20).pr(9).py(8).gap(7).rounded(23)
+        .bg(box(t)).border_1().border_color(t.input)
         .when(Boolean(this.files.length), (el) => el.child(thumbs))
         .child(h_flex().w_full().gap(8).items_end()
           // The row is as tall as the send button, so the text centres itself against it rather
@@ -1278,9 +1355,18 @@ export default class Chat extends View {
             .when(Boolean(ghost), (el) => el.child(div().absolute().left(2).right_0().top_0()
               .text_color(t.dim).truncate().child(ghost))))
           .when(Boolean(offer), (el) => el.child(use))
-          .child(send)))
+          .child(send))))
       .when(Boolean(this.note), (el) => el.child(div().w_full().max_w(column(this.width)).text_size(body() * 0.85).text_color(t.blocked).child(this.note)))
-      .when(Boolean(this.agent()), (el) => el.child(this.agentRow(t, this.agent(), blank)));
+      // The line under the box sits on the conversation's own colour, full width, so nothing scrolls
+      // through its text.
+      // Its bottom corners are the chat's own, rounded the same, so the strip doesn't square them off.
+      .child(v_flex().id("chat-foot").w_full().pt(5).pb(6).px(SCREEN.body).items_center().bg(sheet).mt(-5)
+        .rounded_bl(PANE.radius).rounded_br(PANE.radius - 1)
+        .on_size_change((size, cx) => {
+          const h = Math.round(size?.height ?? 0);
+          if (h && h !== this.footHeight) { this.footHeight = h; cx.notify(); }
+        })
+        .when(Boolean(this.agent()), (el) => el.child(this.agentRow(t, this.agent(), blank))));
   }
 
   // The sidebar panel's top line carries straight on across the top of this half, the rounded
@@ -1301,8 +1387,8 @@ export default class Chat extends View {
     const t = theme();
     scale(Number(settings()?.zoom) || 1);
     const a = this.agent();
-    const root = v_flex().id("chat-root").w_full().flex_1().min_h(0).overflow_hidden()
-      .bg(t.background).text_color(t.foreground)
+    const root = v_flex().id("chat-root").relative().w_full().flex_1().min_h(0).overflow_hidden()
+      .bg(settings()?.dark ? SHEET.dark : SHEET.light).text_color(t.foreground)
       .rounded_tl(PANE.radius).rounded_tr(PANE.radius - 1).rounded_bl(PANE.radius).rounded_br(PANE.radius - 1)
 
       .on_size_change((size, cx) => {
@@ -1319,8 +1405,13 @@ export default class Chat extends View {
     this.markEmpty(a.terminal, blank);
     if (blank) return root.child(this.empty(t, a)).child(this.composer(t, true));
     if (log.err) return root.child(this.middle(t, log.err, log.path ?? "")).child(this.composer(t));
-    // The conversation ends where the reply box starts: scrolled up, it is cut off above the box
-    // rather than passing behind it, and its scrollbar stops there too.
-    return root.child(this.feed(t, log, a)).child(this.composer(t));
+    // The reply box floats over the conversation's foot: the conversation fills the whole half
+    // behind, and the box is laid out at the bottom (where its size is reported, for the room at
+    // the conversation's end and its scrollbar). Scrolled up, the conversation passes behind it,
+    // and only the box (and the line under it) covers it.
+    return root.child(div().absolute().top(0).left(0).right(0).bottom(this.footHeight ?? 0).flex().flex_col()
+      .child(this.feed(t, log, a)))
+      .child(div().flex_1().min_h(0))
+      .child(this.composer(t));
   }
 }

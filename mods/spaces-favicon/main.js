@@ -25,8 +25,13 @@ const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 // `ps`: panes(), read once by the caller (each read copies every pane).
 function place(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
+  const p = ps.find((p) => tabs.has(p.tab) && (LIVE[p.terminal] || p.cwd));
+  return (p && (LIVE[p.terminal] || p.cwd)) || s.folder;
 }
+// Where each shell is now, by terminal, as herdr-core sees its foreground process (see lookRunning).
+// A pane's own folder is where its terminal started when the shell doesn't report a cd (as on
+// another machine), which put a space in its parent folder: its favicon and branch were that one's.
+const LIVE = {};
 const ROW_RADIUS = 8;                     // every row in the list, so hover and selection match
 // Programs that are an agent even when they report no status (see lookRunning).
 const AGENT_RUN = /^(claude|codex|aider|pi|goose|amp|cursor-agent)$/;
@@ -48,6 +53,7 @@ const SEEN = "chat.seen";
 const META = "chat.meta";
 // The name of the picked machine or space, for the bar above the sidebar.
 const TITLE = "sidebar.title";
+const TITLE_MACHINE = "sidebar.machine";   // the machine the panel shows, "" for this computer
 const PR_MS = 60000;   // between asking GitHub about one branch's pull request
 // A machine's load for its row, asked of each in turn: CPU over all its cores (sampled from
 // /proc/stat on Linux, the processes' own share on macOS) and memory in use (Activity Monitor's
@@ -89,8 +95,8 @@ const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 // wins over its terminal's: Claude Code can move into a worktree while the shell stays where it
 // started, and its log (read by the chat mod, published in chat.meta) says where it went.
 const tabWhere = (s, c, ps) => {
-  const pane = ps.find((p) => p.tab === c.id && p.cwd);
-  const cwd = (shared("chat.meta") ?? {})[pane?.terminal ?? ""]?.cwd || pane?.cwd;
+  const pane = ps.find((p) => p.tab === c.id && (LIVE[p.terminal] || p.cwd));
+  const cwd = (shared("chat.meta") ?? {})[pane?.terminal ?? ""]?.cwd || LIVE[pane?.terminal ?? ""] || pane?.cwd;
   return cwd ? JSON.stringify([s.machine ?? null, cwd]) : null;
 };
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
@@ -236,6 +242,8 @@ export default class Spaces extends View {
     for (const state of Object.values(this.reconnecting)) state.busy = false;
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
     this.foldedSpaces = new Set(JSON.parse(localStorage.getItem("spaces.folded") ?? "[]"));
+    // Each machine's last tab on screen ("" this computer), selected again on going back to it.
+    try { this.lastTab = JSON.parse(localStorage.getItem("rail.lastTab") ?? "{}") ?? {}; } catch { this.lastTab = {}; }
     // What the panel beside the rail shows: { machine } for all its spaces, { space } for one.
     try { this.pick = JSON.parse(localStorage.getItem("rail.pick") ?? "null"); } catch { this.pick = null; }
     this.refreshMachines(cx);
@@ -520,6 +528,7 @@ export default class Spaces extends View {
       const r = await hc(["get", next.terminal, "--json"]);
       const t = JSON.parse(r.stdout || "{}");
       const fg = t.foreground ?? {};
+      if (fg.cwd && LIVE[next.terminal] !== fg.cwd) { LIVE[next.terminal] = fg.cwd; cx.notify(); }
       const argv0 = String((fg.argv ?? [])[0] ?? "").split("/").pop();
       // An agent written in JavaScript runs as node (or bun) on its script: Codex shows up as
       // "node …/codex/bin/codex.js", so the script's own name is the program's.
@@ -629,9 +638,9 @@ export default class Spaces extends View {
       return h_flex().id(`space-tab-${c.id}`).w_full().flex_none().px(PAD).gap(GAP)
         .items_center().rounded(ROW_RADIUS)
         .map((el) => (on ? el.bg(W15) : el.hover((st) => st.bg(W10))))
-        // The same menu the tab bar opened on a tab: Rename, Close, and the rest.
-        .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260,
-          props: { tab: "tab", target: { id: c.id, space: w.id } } }))
+        // Herdr's tab items (Rename, New tab, Close) and, on a branch, Copy branch name (mods/row-menu).
+        .on_mouse_down("right", () => openOverlay({ mod: "row-menu", kind: "popup", width: 220, height: 200,
+          props: { target: { id: c.id, space: w.id }, branch: git?.branch ?? null } }))
         .on_click(() => {
           if (!w.active) run("space.select", { id: w.id });
           run("tab.select", { id: c.id });
@@ -728,7 +737,9 @@ export default class Spaces extends View {
       }
       this.lastActive = active?.id;
     }
-    if (!this.pick || (this.pick.space && !sp.some((s) => s.id === this.pick.space))) this.pick = { machine: active?.machine ?? null };
+    // The rail lists machines only: a space picked before (or remembered) stands for its machine.
+    if (this.pick?.space) this.pick = { machine: sp.find((s) => s.id === this.pick.space)?.machine ?? active?.machine ?? null };
+    if (!this.pick) this.pick = { machine: active?.machine ?? null };
     return this.pick;
   }
 
@@ -738,8 +749,57 @@ export default class Spaces extends View {
     cx?.notify();
   }
 
-  /** The rail: each machine, its spaces and a + for a new one there, a hairline between machines,
-   *  and search and Settings at the foot. A cell is 48px, its icon 24, lit while it is picked. */
+  /** Notes the tab on screen as its machine's last, so going back to that machine returns to it.
+   *  And when the tab on screen closes and Herdr moves on to a tab on another machine, stays on the
+   *  first machine instead while it has any tab left: an agent's in the same space, else an agent's
+   *  elsewhere on it, else any. Only with none left there does the other machine stand. */
+  noteTab() {
+    const f = focused();
+    const sp = spaces();
+    const space = sp.find((s) => (s.tabs ?? []).some((c) => c.id === f?.tab));
+    const prev = this.onScreen;
+    const gone = prev && !sp.some((s) => (s.tabs ?? []).some((c) => c.id === prev.tab));
+    if (gone && space && (space.machine ?? "") !== prev.machine) {
+      const mine = sp.filter((s) => (s.machine ?? "") === prev.machine);
+      const busy = new Set(agents().map((a) => a.tab));
+      const tabsOf = (s) => (s.tabs ?? []).map((c) => ({ space: s, tab: c }));
+      const all = [...mine.filter((s) => s.id === prev.space), ...mine.filter((s) => s.id !== prev.space)].flatMap(tabsOf);
+      const next = all.find((x) => busy.has(x.tab.id)) ?? all[0];
+      if (next) {
+        this.onScreen = { tab: next.tab.id, space: next.space.id, machine: prev.machine };
+        run("space.select", { id: next.space.id });
+        run("tab.select", { id: next.tab.id });
+        return;
+      }
+    }
+    if (space && f?.tab) this.onScreen = { tab: f.tab, space: space.id, machine: space.machine ?? "" };
+    if (!space) return;
+    const key = space.machine ?? "";
+    const was = this.lastTab[key];
+    if (was?.tab === f.tab && was?.space === space.id) return;
+    this.lastTab[key] = { space: space.id, tab: f.tab };
+    localStorage.setItem("rail.lastTab", JSON.stringify(this.lastTab));
+  }
+
+  /** A machine picked in the rail: its spaces in the panel, and the conversation last open on it
+   *  selected again (else its first space's own). Picking the machine already on screen only shows it. */
+  goTo(m, rows, cx) {
+    this.choose({ machine: m }, cx);
+    const here = spaces().find((s) => s.active);
+    if ((here?.machine ?? null) === m) return;
+    const was = this.lastTab[m ?? ""];
+    const space = spaces().find((s) => s.id === was?.space && (s.tabs ?? []).some((c) => c.id === was.tab));
+    if (space) {
+      run("space.select", { id: space.id });
+      run("tab.select", { id: was.tab });
+      return;
+    }
+    const first = rows.find((r) => (r.w.machine ?? null) === m)?.w;
+    if (first) run("space.select", { id: first.id });
+  }
+
+  /** The rail: the machines, and search and Settings at the foot. A cell is 48px, its icon 24, lit
+   *  while it is picked. A space is picked through its tabs in the panel beside it. */
   rail(t, rows) {
     const pick = this.current();
     const cells = this.machineNames(rows).flatMap((m, i) => {
@@ -750,20 +810,23 @@ export default class Spaces extends View {
       const tip = [m ?? "This computer",
         connected ? null : rebuilt ? "rebuilt" : (machine?.state ?? "asleep").replace(/_/g, " "),
         l?.cpu != null ? `CPU ${l.cpu}%` : null, l?.ram != null ? `MEM ${l.ram}%` : null].filter(Boolean).join(" · ");
-      const head = this.cell(`machine-${m ?? "local"}`, !pick.space && (pick.machine ?? null) === m,
-        iconBox().child(glyphIcon(kind))
+      // Unless it is the one picked (its tabs, with their own marks, are in the panel then), a
+      // machine with an agent waiting on you or done wears that as a dot on its icon's top corner,
+      // ringed in the rail's colour; the most urgent of its spaces' wins.
+      const here = (pick.machine ?? null) === m;
+      const states = here ? [] : rows.filter((r) => (r.w.machine ?? null) === m).map((r) => this.spaceStatus(r.w));
+      const status = ["blocked", "done"].find((x) => states.includes(x));
+      const badge = status ? div().absolute().right(7).top(7).size(10).rounded(5).border_2().border_color(t.chrome)
+        .bg(STATUS[status][1]) : null;
+      return [this.cell(`machine-${m ?? "local"}`, here,
+        // Picked, the icon is white at full strength (the -on copies drop the files' 50%).
+        iconBox().child(glyphIcon(here ? `${kind}-on` : kind))
           // Connected says nothing; any other state puts a dot on the icon's corner.
           .when(!connected, (el) => el.child(div().absolute().right(-2).bottom(-2).size(10).rounded(5)
             .border_2().border_color(t.chrome).bg(off))))
+        .when(Boolean(badge), (el) => el.child(badge))
         .tooltip(tip)
-        .on_click((_e, cx) => this.choose({ machine: m }, cx));
-      const mine = rows.filter((r) => (r.w.machine ?? null) === m).map((r) => this.spaceCell(r, t, pick));
-      const plus = connected && !rebuilt
-        ? [this.cell(`machine-new-${m ?? "local"}`, false, glyphIcon("plus"))
-          .tooltip(`New space on ${m ?? "this computer"}`)
-          .on_click(() => run("space.new", { machine: m ?? "" }))]
-        : [];
-      return [...(i ? [div().h(1).w_full().flex_none().bg(W10)] : []), head, ...mine, ...plus];
+        .on_click((_e, cx) => this.goTo(m, rows, cx))];
     });
     const ready = Boolean(updates().app.ready);
     // Its first cell starts at the very top, level with the panel's top edge.
@@ -808,14 +871,23 @@ export default class Spaces extends View {
     if (!mine.length) {
       return this.panelList([note(this.loading(m) ? "Loading…" : connected ? "No spaces yet." : `${m} is ${(machine?.state ?? "asleep").replace(/_/g, " ")}.`)]);
     }
-    // A hairline across the whole panel closes each space, the last one too.
+    // A hairline across the whole panel closes each space, the last one too; under them, New makes
+    // another space on this machine.
     const rule = () => div().h(1).w_full().flex_none().bg(W10);
-    return this.panelList(mine.flatMap((r) => [this.section(r, t, true), rule()]));
+    const newSpace = div().w_full().p(SECTION).child(h_flex().id("panel-new-space").w_full().px(PAD).py(8).gap(SECTION)
+      .items_center().rounded(ROW_RADIUS).hover((st) => st.bg(W10))
+      .on_click(() => run("space.new", { machine: m ?? "" }))
+      .child(svg(icon("plus")).size(20).flex_none().text_color("#ffffff"))
+      .child(div().flex_1().min_w(0).h(24).text_size(16).text_color(W50).child("New")));
+    return this.panelList([...mine.flatMap((r) => [this.section(r, t, true), rule()]), ...(connected ? [newSpace] : [])]);
   }
 
   panelList(children) {
     // The panel is a lighter sheet with its top-left corner rounded, set into the sidebar.
-    return v_flex().id("panel-list").flex_1().min_w(0).h_full().gap(SECTION).pb(16)
+    // No gap of its own: each space's 8px padding is all that stands between it and the hairlines,
+    // the same as at its sides.
+    return v_flex().id("panel-list").flex_1().min_w(0).h_full().pb(16)
+      .on_mouse_up("left", (_e, cx) => { if (this.pressed !== null) { this.pressed = null; this.over = null; cx.notify(); } })
       // Outlined on its top, left and bottom: on the right it meets the conversation directly. Its
       // left corners are rounded alike, and it stops 4px above the window's foot (see render).
       .bg(W05).border_t(1).border_l(1).border_b(1).border_color(W15).rounded_tl(12).rounded_bl(12)
@@ -827,31 +899,67 @@ export default class Spaces extends View {
   section(r, t, titled) {
     const w = r.w;
     const folded = titled && this.foldedSpaces.has(w.id);
-    const fold = h_flex().id(`space-chevron-${w.id}`).size(ICON).flex_none().items_center().justify_center()
+    // The chevron that folds the space takes the project icon's place while the pointer is on the
+    // title, and stays while the space is folded, pointing at the rows it hides.
+    // Lit across 24px under the pointer like the + beside it; negative margins keep it in the
+    // icon's 16px slot, so the name does not move.
+    const fold = h_flex().id(`space-chevron-${w.id}`).size(ICON).mx(-4).my(-4).flex_none().items_center().justify_center()
       .rounded(6).hover((st) => st.bg(W10))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         folded ? this.foldedSpaces.delete(w.id) : this.foldedSpaces.add(w.id);
         localStorage.setItem("spaces.folded", JSON.stringify([...this.foldedSpaces]));
         cx.notify();
       })
       .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(16).text_color(W50));
-    const title = h_flex().id(`space-${w.id}`).px(PAD).py(8).gap(SECTION).items_center()
-      .on_mouse_down("right", () => this.menu(w))
-      .child(div().min_w(0).truncate().text_size(14).map(strong).text_color(W50).child(w.name))
-      .child(fold);
-    const newRow = h_flex().id(`space-new-${w.id}`).w_full().px(PAD).py(8).gap(SECTION).items_center().rounded(ROW_RADIUS)
-      .hover((st) => st.bg(W10))
+    // A new tab is the + at the title's end, over the rows' status column. A space shown alone has
+    // no title; its + is in the bar above the sidebar (mods/chrome-plain).
+    const plus = h_flex().id(`space-new-${w.id}`).size(ICON).flex_none().items_center().justify_center()
+      .rounded(6).hover((st) => st.bg(W10)).tooltip("New tab")
       .on_click((_e, cx) => this.newTab(w, cx))
-      .child(svg(icon("plus")).size(20).flex_none().text_color("#ffffff"))
-      .child(div().flex_1().min_w(0).h(21).text_size(14).text_color(W50).child("New"));
+      .child(glyphIcon("plus"));
+    // The project's icon before its name (the chevron while hovered), the + at the end. Dragging the title onto
+    // another space's of the same machine moves the space there; right-click opens its menu.
+    const fromIndex = this.pressed === null ? -1 : spaces().findIndex((s) => s.id === this.pressed);
+    const title = h_flex().id(`space-${w.id}`).relative().w_full().px(PAD).py(8).gap(SECTION).items_center()
+      .on_mouse_down("right", () => this.menu(w))
+      .on_hover((on, cx) => {
+        if (on === (this.overTitle === w.id)) return;
+        this.overTitle = on ? w.id : null;
+        cx.notify();
+      })
+      .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
+      .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
+        div().absolute().left(PAD).right(PAD).h(2).bg(t.accent)
+          .when(fromIndex < r.i, (line) => line.bottom(-4))
+          .when(fromIndex > r.i, (line) => line.top(-4))))
+      .on_mouse_down("left", () => { this.pressed = w.id; this.over = w.id; })
+      .on_mouse_move((_e, cx) => {
+        const source = spaces().find((s) => s.id === this.pressed);
+        const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
+        if (this.pressed !== null && this.over !== over) { this.over = over; cx.notify(); }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        const from = this.pressed, over = this.over;
+        this.pressed = null;
+        this.over = null;
+        if (from !== null && over === w.id && from !== w.id) {
+          const index = spaces().findIndex((s) => s.id === w.id);
+          if (index !== -1) run("space.move", { id: from, index: index + 1 });
+        }
+        cx.notify();
+      })
+      .child(this.overTitle === w.id || folded ? fold : this.avatar(w, t, 16))
+      .child(div().flex_1().min_w(0).truncate().text_size(14).map(strong).text_color(W50).child(w.name.toUpperCase()))
+      .child(plus);
     return v_flex().w_full().flex_none().p(SECTION).gap(SECTION)
       .when(titled, (el) => el.child(title))
-      .when(!folded, (el) => el.children(this.tabRows(w, t)).child(newRow));
+      .when(!folded, (el) => el.children(this.tabRows(w, t)));
   }
 
   /** The second line of an agent's row: its branch, its pull request, and the port of each dev
    *  server it started, each after its own 16px icon, then how far the branch is ahead of or behind
-   *  its upstream. A port opens its server. */
+   *  its upstream. */
   subtitle(g, t, pr, served = []) {
     const item = (name, text) => h_flex().flex_none().gap(SECTION).items_center()
       .child(svg(icon(name)).size(16).flex_none().text_color("#ffffff"))
@@ -861,10 +969,7 @@ export default class Spaces extends View {
         .child(svg(icon("branch")).size(16).flex_none().text_color("#ffffff"))
         .child(div().min_w(0).truncate().text_size(14).text_color(W50).child(g.branch ?? "detached")))
       .when(Boolean(pr), (el) => el.child(item("pull-request", String(pr))))
-      .children(served.map((s) => item("port", this.servers.port(s)).id(`server-${s.machine}-${s.pid}`)
-        .tooltip("Open")
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { cx.stop_propagation(); this.servers.open(s); })))
+      .children(served.map((s) => item("port", this.servers.port(s))))
       .when(g.ahead > 0, (el) => el.child(div().flex_none().text_size(14).text_color(t.ansi2).child(`\u2191${g.ahead}`)))
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_size(14).text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
@@ -891,7 +996,14 @@ export default class Spaces extends View {
         const dest = `${appHome()}/${ICONS}/${name}`;
         if (machine) {
           // Through herdr-core as text, then written back here: `exec` moves no bytes of its own.
-          const b64 = await exec("sh", ["-c", `base64 < ${quote(src)}`], { on: machine });
+          // That text goes back out as one argument, which a big image overruns (fizzy's
+          // apple-touch-icon is 2048px, a megabyte), so one past 100 KB is shrunk to 128px there
+          // first, with sips on a Mac or ImageMagick elsewhere.
+          const b64 = await exec("sh", ["-c", `f=${quote(src)}; `
+            + `if [ "$(wc -c < "$f")" -gt 100000 ]; then t="\${TMPDIR:-/tmp}/herdr-favicon-$$.png"; `
+            + `if command -v sips >/dev/null; then sips -Z 128 -s format png "$f" --out "$t" >/dev/null 2>&1 && f="$t"; `
+            + `elif command -v convert >/dev/null; then convert "$f" -resize 128x128 "$t" 2>/dev/null && f="$t"; fi; fi; `
+            + `base64 < "$f"; [ -n "$t" ] && rm -f "$t"; true`], { on: machine });
           if (b64.code !== 0) return;
           await exec("sh", ["-c", `printf %s ${quote((b64.stdout ?? "").replace(/\s+/g, ""))} | base64 -d > ${quote(dest)}`]);
         } else {
@@ -912,54 +1024,16 @@ export default class Spaces extends View {
     }
   }
 
-  /** A space in the rail: its favicon, or its initial on its colour. Click picks it (and selects
-   *  it), right-click opens its menu, and dragging it onto another space of the same machine moves
-   *  it there. */
-  spaceCell({ w, i }, t, pick) {
-    const fromIndex = this.pressed === null ? -1 : spaces().findIndex((s) => s.id === this.pressed);
+  /** A space's icon at a size: its favicon, or its initial on its colour, rounded 4px. */
+  avatar(w, t, size) {
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : (MARK[color] ?? t[color]);
     const favicon = this.icons[`${w.machine ?? ""}|${place(w, panes())}`] || "";
-    const avatar = favicon
-      ? h_flex().size(ICON).flex_none().rounded(4).overflow_hidden().child(image(favicon).size(ICON).rounded(4))
-      : h_flex().size(ICON).flex_none().rounded(4).bg(fill).items_center().justify_center()
-        .text_size(12).map(strong).text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?");
-    // Unless it is the one picked (its tabs, with their own marks, are in the panel then), a space
-    // with an agent waiting on you or done wears that status as a dot on the avatar's corner, ringed
-    // in the rail's colour to sit cleanly on it. Working is left to the rows: it says nothing to act on.
-    const status = pick.space === w.id ? null : this.spaceStatus(w);
-    const badge = status === "blocked" || status === "done"
-      ? div().absolute().right(7).top(7).size(10).rounded(5).border_2().border_color(t.chrome).bg(STATUS[status][1])
-      : null;
-    return this.cell(`space-${w.id}`, pick.space === w.id, avatar)
-      .when(Boolean(badge), (el) => el.child(badge))
-      .tooltip(w.name)
-      .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
-      .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
-        div().absolute().left(4).right(4).h(2).bg(t.accent)
-          .when(fromIndex < i, (line) => line.bottom(-5))
-          .when(fromIndex > i, (line) => line.top(-5))))
-      .on_mouse_down("left", () => { this.pressed = w.id; this.over = w.id; })
-      .on_mouse_move((_e, cx) => {
-        const source = spaces().find((s) => s.id === this.pressed);
-        const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-        if (this.pressed !== null && this.over !== over) { this.over = over; cx.notify(); }
-      })
-      .on_mouse_up("left", (_e, cx) => {
-        const from = this.pressed, over = this.over;
-        this.pressed = null;
-        this.over = null;
-        if (from !== null && over === w.id && from !== w.id) {
-          const index = spaces().findIndex((s) => s.id === w.id);
-          if (index !== -1) run("space.move", { id: from, index: index + 1 });
-        } else if (from === w.id) {
-          run("space.select", { id: w.id });
-          this.choose({ space: w.id }, cx);
-        }
-        cx.notify();
-      })
-      .on_mouse_down("right", () => this.menu(w));
+    return favicon
+      ? h_flex().size(size).flex_none().rounded(4).overflow_hidden().child(image(favicon).size(size).rounded(4))
+      : h_flex().size(size).flex_none().rounded(4).bg(fill).items_center().justify_center()
+        .text_size(size * 0.6).map(strong).text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?");
   }
 
   render() {
@@ -977,12 +1051,16 @@ export default class Spaces extends View {
     }
     if (changed) setShared("space.colors", kept);
     const rows = this.ordered();
+    this.noteTab();
     // The agents list used to set this; without it agent.next and agent.prev lose their order.
     setAgentOrder(rows.flatMap((r) => agents().filter((a) => a.space === r.w.id)).map((a) => a.address));
     // The bar above the sidebar names what the panel shows (mods/chrome-plain draws it).
     const pick = this.current();
     const title = pick.space ? sp.find((x) => x.id === pick.space)?.name ?? "" : pick.machine ?? "This computer";
     if (shared(TITLE) !== title) setShared(TITLE, title);
+    // And which machine that is, for the bar's + that makes a new space on it ("" this computer).
+    const machine = pick.machine ?? "";
+    if (shared(TITLE_MACHINE) !== machine) setShared(TITLE_MACHINE, machine);
     // Narrowed to the rail's width, the sidebar is the rail alone.
     // A 4px band of the sidebar's own navy along the window's foot, under the panel as under the
     // conversation (mods/work-footer draws its half).

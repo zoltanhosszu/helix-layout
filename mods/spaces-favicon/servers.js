@@ -1,15 +1,13 @@
-// Dev servers running on this computer and the other machines, shown as a globe on the row of the
-// terminal that started them. A dev server is a process of this user's that listens on a TCP port,
-// answers HTTP there, and was started from a folder under the home folder: apps the system starts
-// sit in "/", and the agents' own helper ports are left out by name. Its terminal is the nearest of
-// its ancestors carrying HC_TERMINAL_ID (puma rewrites its own title, environment and all, so the
-// server itself often doesn't show it). Clicking the globe opens it at its machine's tailnet name;
-// one that only listens on its loopback is opened at localhost, through an ssh tunnel from elsewhere.
+// Dev servers running on this computer and the other machines, shown by their port on the row of
+// the terminal that started them. A dev server is a process of this user's that listens on a TCP
+// port, answers HTTP there, and was started from a folder under the home folder: apps the system
+// starts sit in "/", and the agents' own helper ports are left out by name. Its terminal is the
+// nearest of its ancestors carrying HC_TERMINAL_ID (puma rewrites its own title, environment and
+// all, so the server itself often doesn't show it).
 
-import { shared, machines, exec, hc, window as win } from "herdr";
+import { machines, exec } from "herdr";
 
 const SCAN_MS = 10000;        // between looks on one machine
-const SERVERS = "chat.servers";   // folder -> the address its agent said its server is at, from the chat mod
 
 // Run where the servers are, with the machine's own python: one listing of listening sockets,
 // one of their folders, one of every process with its parent and environment, then a quick HTTP
@@ -116,20 +114,11 @@ for p in out:
 print(json.dumps({"host": name, "servers": out}))
 `;
 
-// The checkout a folder belongs to: a worktree under .claude/worktrees (or a worktrees folder) counts as its repo's.
-const repoOf = (path) => path.replace(/\/(?:\.claude\/)?worktrees\/[^/]+(?:\/.*)?$/, "");
-// Basecamp (bc3) answers its bare address with a hop to Launchpad's sign-in: it is opened at the
-// account instead, which goes straight in.
-const BASECAMP = /\/bc3$/;
-const BASECAMP_PATH = "/181900405/";
-
 export class Servers {
   constructor() {
     this.found = {};      // machine ("" here) -> servers found there last time
     this.scanned = {};    // machine -> when it was last looked at
     this.busy = false;
-    this.targets = {};    // machine -> its ssh target, for tunnels
-    this.tunnels = {};    // "machine|port" -> the local port it is reached at
   }
 
   /** One machine at a time, the one looked at longest ago. */
@@ -171,47 +160,9 @@ export class Servers {
     return out.sort((a, b) => a.ports[0] - b.ports[0]);
   }
 
-  /** The port a server is opened at: on another machine its tailnet one (Serve's, when it publishes it). */
+  /** The port a server is shown by: on another machine its tailnet one (Serve's, when it publishes it). */
   port(s) {
     const at = s.machine && s.url ? s.url.match(/^\w+:\/\/[^/:]+:(\d+)/)?.[1] ?? null : null;
     return at ?? String(s.ports[0]);
-  }
-
-  openUrl(url) {
-    const platform = win()?.platform ?? "macos";
-    const argv = platform === "macos" ? ["open", [url]]
-      : platform === "windows" ? ["cmd", ["/c", "start", "", url]]
-        : ["xdg-open", [url]];
-    exec(argv[0], argv[1]).catch(() => {});
-  }
-
-  /** The agent's own link first (it names the page to land on), then where Tailscale Serve
-   *  publishes it, then the machine's tailnet name when the server listens beyond its loopback.
-   *  One that only listens on its loopback: localhost here, and from another machine a tunnel from
-   *  the same port here (ssh -f leaves once the tunnel is up). */
-  async open(s) {
-    const port = s.ports[0];
-    const go = (url) => this.openUrl(BASECAMP.test(repoOf(s.cwd)) ? url.replace(/^(\w+:\/\/[^/]+).*$/, "$1") + BASECAMP_PATH : url);
-    const said = (shared(SERVERS) ?? {})[s.cwd];
-    if (said) return go(said);
-    if (s.url) return go(s.url);
-    if (s.host && !s.loopback) return go(`http://${s.host}:${port}`);
-    if (!s.machine) return go(`http://localhost:${port}`);
-    if (!this.targets[s.machine]) {
-      try {
-        const r = await hc(["machine", "ls", "--json"]);
-        for (const m of JSON.parse(r.stdout || "{}").machines ?? []) this.targets[m.name] = m.target;
-      } catch { /* no list: nothing to reach it by */ }
-    }
-    const target = this.targets[s.machine];
-    if (!target) return;
-    const key = `${s.machine}|${port}`;
-    if (!this.tunnels[key]) {
-      const r = await exec("ssh", ["-f", "-N", "-o", "ExitOnForwardFailure=yes", "-o", "BatchMode=yes",
-        "-L", `${port}:localhost:${port}`, target], { timeout: 15000 }).catch(() => null);
-      if (!r || r.code !== 0) return;   // the port is taken here, or ssh can't get in
-      this.tunnels[key] = port;
-    }
-    go(`http://localhost:${this.tunnels[key]}`);
   }
 }

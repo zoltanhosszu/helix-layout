@@ -3,6 +3,7 @@
 A Herdr layout: every agent tab is a chat you read and reply in, with the terminal one click away.
 
 - `layouts/Helix.json` — the window: sidebar, header, the Chat/Terminal stack, the side panels.
+  `layouts/Helix.svg` is the picture Settings shows for it.
   There is no tab bar: every tab is a row in the sidebar, and the two halves fill the work area.
 - `mods/chat` — the conversation, read from the terminal's own Claude Code session (found through
   `~/.claude/sessions/<pid>.json`) or Codex session (`~/.codex/sessions`, the file the process has
@@ -20,15 +21,15 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   (the one Claude Code linked to the conversation, else the branch's), a dev server it started, and
   the Chat | Terminal switch.
 - `mods/pane-chat` — the pane header (a clone of Herdr's `pane`), for the Terminal half's splits.
-- `mods/spaces-favicon` — the sidebar (a clone of Herdr's `spaces`): a rail of machines, each
-  followed by its spaces (a web app's favicon, else a coloured initial, with a dot for an agent
-  working, waiting or done) and a + for a new one, with search and Settings at its foot; beside it,
-  a panel with the tabs of the picked machine's spaces, or of the one picked space. A tab shows its
-  agent's logo, its branch (where the agent works, which can be a worktree its terminal never moved
-  to), its pull request, the port of a dev server it started since the conversation began (click to
-  open it at the machine's Tailscale address; Basecamp opens at an account, past Launchpad's
-  sign-in), and its status. A "done" read in the chat counts as seen. A machine's CPU and memory
-  load are in its tooltip. Its icons are in `icons/`.
+- `mods/spaces-favicon` — the sidebar (a clone of Herdr's `spaces`): a rail of the machines (a dot
+  on one whose agents wait on you or are done), with search and Settings at its foot; beside it, a
+  panel with the picked machine's spaces, each under its name and project icon (the fold chevron
+  takes the icon's place on hover) with a + for a new tab, and New for a new space under them. A
+  tab shows its agent's logo, its branch (where the agent works, which can be a worktree its
+  terminal never moved to), its pull request, the port of a dev server it started since the
+  conversation began, and its status. Going back to a machine returns to its last tab, and closing
+  a tab stays on its machine. A "done" read in the chat counts as seen. Its icons are in `icons/`.
+- `mods/row-menu` — the right-click menu of a tab's row: Herdr's tab items and Copy branch name.
 - `mods/quiet-toast` — keeps in-app banners off (sounds stay); the layout names it as its `toast`.
 - `mods/chrome-plain` — the sidebar's top (a clone of Herdr's `workspace-chrome`): the name of the
   machine or space the sidebar shows, on the panel's text edge. It, the spaces list and the window

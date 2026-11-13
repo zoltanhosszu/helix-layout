@@ -4,7 +4,8 @@
 // high: a tall guess leaves a little space under a message, a short one cuts it off.
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, TextView } from "gpui-base";
+import { v_flex, h_flex, TextView, Editor } from "gpui-base";
+import { settings } from "herdr";
 
 // Measured off the drawn window (herdr-app shot, decoded): body text steps 20px a line, a fenced
 // box 16.5px, both at zoom 1 in mod pixels. The earlier 16/26 came from another app's write-up and
@@ -40,6 +41,9 @@ export function scale(zoom) {
 export const body = () => BODY;
 
 export const USER_W = 0.78;
+// The fill of the reply box and of a folded run of tools or thought: in the dark, a step up from
+// the conversation's own #11141c; in the light, the theme's canvas.
+export const box = (t) => (settings()?.dark ? "#1c202b" : t.canvas);
 const ITEM = 22;              // how far a list item's text stands in from its number   // the user bubble's share of the reading column
 
 /** The reading column: SCREEN.column wide on screen, or the pane if that is narrower. */
@@ -254,7 +258,9 @@ const measured = new Map();
 
 export function rowHeight(row, width, open = false) {
   const key = `${row.k}|${row.id}|${width}|${open}`;
-  const sig = row.text ?? row.calls?.length ?? "";
+  // A code row is measured one way while it waits for its highlighted view and another once it has
+  // it (row.view), so that is part of what it is measured by.
+  const sig = `${row.text ?? row.calls?.length ?? ""}|${row.view ? 1 : 0}|${row.h ?? ""}`;
   const hit = measured.get(key);
   if (hit && hit.sig === sig && hit.images === row.images) return hit.h;
   if (measured.size > 20000) measured.clear();
@@ -268,11 +274,11 @@ function measure(row, width, open) {
     // Mine sit in their own air: GAP above and GAP extra below doubles the space on both sides.
     case "user": return markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0);
     case "assistant": return markdownHeight(row.text, width - (row.indent ? ITEM : 0)) + GAP + 4;
-    case "code": return markdownHeight(fence(row), width - (row.indent ? ITEM : 0)) + GAP;
+    case "code": return (row.view ? codeHeight(row) : markdownHeight(fence(row), width - (row.indent ? ITEM : 0))) + GAP;
     case "tools": return CHIP + GAP + (open ? row.calls.length * CHIP * 0.8 + 8 : 0);
     case "think": return CHIP + GAP + (open ? markdownHeight(row.text, width - PAD_X) + 12 : 0);
     case "busy": return CHIP + GAP;
-    case "tail": return TAIL;
+    case "tail": return TAIL + (row.h ?? 0);
     default: return 30;
   }
 }
@@ -302,7 +308,8 @@ export function typedBreaks(text) {
     if (fenced || fence) return l;
     const next = all[i + 1];
     const shown = literal(l);
-    return next === undefined || !l.trim() || !next.trim() || /^\s*(```|~~~)/.test(next) ? shown : `${shown}\\`;
+    // Two trailing spaces: this markdown keeps a "\\" break as a visible backslash.
+    return next === undefined || !l.trim() || !next.trim() || /^\s*(```|~~~)/.test(next) ? shown : `${shown}  `;
   }).join("\n");
 }
 
@@ -323,7 +330,7 @@ function tools(t, row, width, open) {
   const failed = row.calls.filter((c) => c.state === "error").length;
   const first = row.calls[0];
   const head = h_flex().w_full().h(CHIP).px(10).gap(7).items_center().rounded(9)
-    .bg(t.canvas).border_1().border_color(t.border).text_size(SMALL)
+    .bg(box(t)).border_1().border_color(t.border).text_size(SMALL)
     .child(div().w(9).flex_none().text_color(t.dim).child(open ? "▾" : "▸"))
     .child(div().flex_none().font_medium().text_color(t.muted).child(n === 1 ? first.name : `${n} tools`))
     .child(div().flex_1().truncate().text_color(t.dim).child(open ? "" : (first.title || "")))
@@ -343,7 +350,7 @@ function tools(t, row, width, open) {
 function think(t, row, open) {
   return v_flex().w_full()
     .child(h_flex().w_full().h(CHIP).px(10).gap(7).items_center().rounded(9).text_size(SMALL)
-      .bg(t.canvas).border_1().border_color(t.border)
+      .bg(box(t)).border_1().border_color(t.border)
       .child(div().w(9).flex_none().text_color(t.dim).child(open ? "▾" : "▸"))
       .child(div().flex_none().font_medium().text_color(t.muted).child("Thought")))
     .when(open, (el) => el.child(div().pt(4).px(10).text_color(t.dim)
@@ -351,17 +358,42 @@ function think(t, row, open) {
 }
 
 /** A row, drawn inside the virtual list: no handlers here — the list reports the clicks. */
-export function rowView(row, t, width, open) {
+/** A fenced block drawn as Herdr's code view (main.js makes its state): highlighted, unwrapped
+ *  (a long line scrolls sideways), so its height is its line count exactly. */
+export const codeLineHeight = () => Math.round(CODE_FS * EDITOR_LH);
+export const codeFontSize = () => CODE_FS;
+const EDITOR_LH = 1.65, CODE_PY = 10;   // the view's line height to its font size; padding above and below
+// Room the view gets past its lines: its own inner padding and rounding make the content a few
+// pixels taller than lines × line height, and a view any shorter than its content scrolls.
+const CODE_SLACK = 8;
+function codeHeight(row) {
+  return String(row.text ?? "").split("\n").length * codeLineHeight() + CODE_PY * 2 + 2;
+}
+// The view is disabled, so it neither scrolls (it lets the wheel move it past its last line) nor
+// takes the click; a clear layer over the whole block shows the link cursor and a faint tint on
+// hover, and the click goes through to the row, which copies the block (main.js).
+function codeView(t, row, state) {
+  const tint = settings()?.dark ? "#ffffff08" : "#0f172a08";
+  // The slack under the view comes out of the padding below it, so the code sits evenly in its box.
+  return v_flex().relative().w_full().px(12).pt(CODE_PY).pb(CODE_PY - CODE_SLACK).rounded(8).bg(box(t)).border_1().border_color(t.border)
+    .child(Editor.new(state).disabled(true).w_full().h(String(row.text ?? "").split("\n").length * codeLineHeight() + CODE_SLACK))
+    .when(Boolean(row.lang), (el) => el.child(div().absolute().top(6).right(10).text_size(SMALL * 0.85)
+      .text_color(t.dim).child(row.lang)))
+    .child(div().id(`code-cover-${row.id}`).absolute().inset_0().rounded(8).cursor_pointer()
+      .hover((st) => st.bg(tint)).tooltip("Copy"));
+}
+
+export function rowView(row, t, width, open, state = null) {
   switch (row.k) {
     case "user": return lane(width, userBubble(t, row, width), true, GAP);
     case "assistant": return lane(width, v_flex().w_full().text_color(t.foreground).when(Boolean(row.indent), (el) => el.pl(ITEM))
       .child(TextView.markdown(`md-${row.id}`, row.text || "").text_size(BODY).selectable(true)));
     // A row of its own, which is what makes a click on it copy it (main.js).
     case "code": return lane(width, v_flex().w_full().text_color(t.foreground).when(Boolean(row.indent), (el) => el.pl(ITEM))
-      .child(TextView.markdown(`md-${row.id}`, fence(row)).text_size(BODY).selectable(true)));
+      .child(state && row.view ? codeView(t, row, state) : TextView.markdown(`md-${row.id}`, fence(row)).text_size(BODY).selectable(true)));
     case "tools": return lane(width, tools(t, row, width, open));
     case "think": return lane(width, think(t, row, open));
-    case "tail": return div().h(TAIL);
+    case "tail": return div().h(TAIL + (row.h ?? 0));
     case "busy": return lane(width, h_flex().h(CHIP).gap(8).items_center().text_size(BODY)
       .child(svg(SPINNER).size(13).flex_none().text_color(t.working).spin(900))
       .child(div().text_color(t.muted).child(`${row.word}…`)));
