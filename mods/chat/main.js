@@ -30,6 +30,7 @@ const HINT_MS = 2500;               // how often the agent's own prompt line is 
 // line is told from the history.
 const PROMPT = "\u276f\u00a0";
 const EMPTY = "chat.empty";
+const INSET = "chat.inset";         // the reply box's right edge, in from this half's own, for the footer
 const ASK_KEYS = "ChatAsk";   // key context of the reply box while a question is up and it is empty   // terminals shown empty here, whose footer line moves into the view
 const RULE = /^[\u2500\u2501\u2550_-]{8,}$/;
 // A question the agent is waiting on: "❯ 1. Yes" / "  2. No", under the line that asks it. Only
@@ -230,10 +231,11 @@ function insertedNewline(now, was) {
   }
   return false;
 }
-// The block this mod sits in carries the pane frame (background, border, radius, focus) in
-// layouts/<name>.json, so the app draws both halves the same way and the switch in this header
-// lands where the pane header's does. Only the corner is repeated here, to clip the content.
-const PANE = { radius: 10 };
+// The conversation is a white sheet with its top-left corner rounded like the sidebar's panel
+// beside it. A layout block can only round all four corners, so the block wears the sidebar
+// panel's colour (layouts/Helix.json) and this draws the sheet on it, rounded on that one corner.
+const PANE = { radius: 12 };
+const EDGE_LINE = "#3f4452";
 
 const folder = (cwd) => {
   if (!cwd) return "";
@@ -916,6 +918,8 @@ export default class Chat extends View {
         this.ask = null; this.asks.delete(a.terminal); this.hintAt = 0;
       }
       const r = await hc(waiting ? ["send", "--force", a.terminal, text] : ["send", a.terminal, text]);
+      // These start (or switch to) another conversation, with a log of its own.
+      if (r.code === 0 && /^\/(clear|new|reset|resume)\b/.test(text.trim())) this.log(a).relocate();
       if (r.code === 0) {
         this.drafts.delete(a.terminal);
         this.saveDrafts();
@@ -1129,6 +1133,10 @@ export default class Chat extends View {
 
   composer(t) {
     const empty = !(this.last ?? "").trim() && !this.files.length;
+    // How far the reply box's right edge stands in from this half's: the footer under the work
+    // area (mods/work-footer) ends its line there, so the two share an edge.
+    const inset = Math.round((this.width - Math.min(column(this.width), this.width - SCREEN.body * 2)) / 2);
+    if (this.width && shared(INSET) !== inset) setShared(INSET, inset);
     // The placeholder is drawn here rather than by the box, so that offering the agent's own
     // prompt line in its place needs no opaque patch over the box — which is what was hiding the
     // caret. Nothing is painted over: the caret sits in the 2px left of the text.
@@ -1248,12 +1256,19 @@ export default class Chat extends View {
       .when(Boolean(this.note), (el) => el.child(div().w_full().max_w(column(this.width)).text_size(body() * 0.85).text_color(t.blocked).child(this.note)));
   }
 
+  // The sidebar panel's top line carries straight on across the top of this half, the rounded
+  // sheet sitting under it: its 15% white, laid over the panel's colour, as a solid colour (there is
+  // no panel under this one).
   render() {
+    return v_flex().size_full().border_t(1).border_color(EDGE_LINE).child(this.sheet());
+  }
+
+  sheet() {
     const t = theme();
     scale(Number(settings()?.zoom) || 1);
     const a = this.agent();
-    const root = v_flex().id("chat-root").size_full().overflow_hidden()
-      .text_color(t.foreground).rounded(PANE.radius)
+    const root = v_flex().id("chat-root").w_full().flex_1().min_h(0).overflow_hidden()
+      .bg(t.background).text_color(t.foreground).rounded_tl(PANE.radius)
 
       .on_size_change((size, cx) => {
         if (Math.abs((size?.width ?? 0) - this.width) > 1) { this.width = size.width; cx.notify(); }

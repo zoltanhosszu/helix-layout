@@ -19,7 +19,10 @@
 import { exec, hc } from "herdr";
 
 const WANT = 400;           // messages the first read brings back: a long conversation, not a glimpse
-const RELOCATE_MS = 20000;  // how often to look again for a newer log (a /clear starts one)
+// How often to look again for a newer log: a /clear starts one, and the conversation shown has to
+// follow it about as fast as the terminal empties. Only the shown agent's log is pulled, and the
+// look is one process lookup, so this can be short.
+const RELOCATE_MS = 3000;
 const STALE_MS = 120000;    // a log quiet this long is nobody's turn in progress
 
 // Prints the kept entries, then "@@<offset>": where the next read starts, always a line boundary.
@@ -561,6 +564,9 @@ export class Log {
     // interrupted, killed, or quit before it could write its turn down.
     return Date.now() - (this.grewAt ?? 0) <= STALE_MS;
   }
+
+  /** Look for the log again on the next poll: something was just sent that starts a new one. */
+  relocate() { this.locatedAt = 0; }
 
   // One poll: find the log if needed, then take what the reader has for us.
   async pull() {

@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, props, window, updates, layout, openOverlay } from "herdr";
+import { theme, run, props, updates, layout, shared } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -46,23 +46,12 @@ export default class WorkspaceChrome extends View {
           .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent))));
       // Add machine is left out; the machines list in Settings adds one too.
     }
-    // The sidebar's top row, as the Figma sidebar has it: the window's buttons, then search and
-    // Settings as 24px icons at the right, 12 apart and 24 in from the edge. Settings carries the
-    // update dot that its own row at the foot of the sidebar used to.
-    // Each is a 32px target lit across all of it under the pointer, like the sidebar's chevrons and
-    // + buttons; negative margins keep the 24px icons where the design puts them.
-    const icon = (id, name, tip, action, extra) => div().id(id).relative().w(32).h(32).mx(-4).my(-4).flex_none()
-      .flex().items_center().justify_center().rounded(6)
-      .hover(s => s.bg("#ffffff1a")).tooltip(tip)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action)
-      .child(svg(`mods/spaces-favicon/icons/${name}.svg`).size(24).text_color("#ffffff"))
-      .when(Boolean(extra), el => el.child(extra));
-    const ready = Boolean(updates().app.ready);
-    return h_flex().size_full().bg(t.chrome).border_b(1).border_color("#ffffff1a").pl(collapsed ? 6 : 16).pr(24).gap(12).items_center()
-      .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(92))
-      .when(!collapsed, el => el.child(div().flex_1()))
-      .when(!collapsed, el => el.child(icon("search", "search", "Search", () => run("mod.open", { name: "picker" }))))
-      .when(!collapsed, el => el.child(icon("settings", "settings", "Settings", () => run("app.settings"),
-        ready ? div().absolute().right(4).top(4).size(7).rounded_full().bg(t.accent) : null)));
+    // The sidebar's top row: the window's own buttons, then the name of the machine or space the
+    // panel below shows (published by mods/spaces-favicon), on the same edge as the panel's text —
+    // 88px in: the 64px rail, the panel's 8px and a row's 16px. Search and Settings live at the
+    // foot of the rail.
+    const title = shared("sidebar.title") ?? "";
+    return h_flex().size_full().bg(t.chrome).pl(88).pr(16).items_center()
+      .when(!collapsed && Boolean(title), (el) => el.child(div().min_w(0).truncate().text_size(16).text_color("#ffffff").child(title)));
   }
 }

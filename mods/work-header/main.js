@@ -34,8 +34,8 @@ const PROGRAMS = "chat.programs";  // terminal → program found running there, 
 // Each is one colour, so it is drawn as a vector in that colour (svg) — an image of an SVG is
 // rasterized at the file's own small size and goes blurry when drawn bigger.
 const LOGOS = {
-  "claude-code": ["claude", "#d97757"], claude: ["claude", "#d97757"], codex: ["codex", "#111111"],
-  cursor: ["cursor", "#26251e"], "cursor-agent": ["cursor", "#26251e"],
+  "claude-code": ["claude", "#d97757"], claude: ["claude", "#d97757"], codex: ["codex", "#ffffff"],
+  cursor: ["cursor", "#ffffff"], "cursor-agent": ["cursor", "#ffffff"],
 };
 const ICON_FOR = { "claude-code": "claude", claude: "claude", codex: "codex", amp: "amp", cursor: "cursor",
   "cursor-agent": "cursor", pi: "pi", opencode: "opencode" };
@@ -44,11 +44,14 @@ const ICON_FOR = { "claude-code": "claude", claude: "claude", codex: "codex", am
 const MAIN_CHECKOUT = `cd "$0" 2>/dev/null || exit 1; d=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 2; `
   + `[ "$(basename "$d")" = .git ] && d=$(dirname "$d"); printf '%s' "$d"`;
 const AGENT_RUN = /^(claude|codex|aider|pi|goose|amp|cursor-agent)$/;
-// The bars above and below the conversation wear a flat grey of their own, with slate text on it,
-// rather than the theme's chrome: the conversation between them keeps the theme's own white.
-// Only these names are replaced — a status colour still comes from the theme.
+// The bar above the conversation wears the sidebar's navy, so the two run together across the top
+// of the window, with white at the sidebar's strengths on it (5% a sunk control, 10% hover and
+// outline, 15% the chosen one, 50% secondary text). The conversation under it keeps the theme's
+// own white. Only these names are replaced — a status colour still comes from the theme.
 const BAR = {
-  chrome: "#f1f2f4", foreground: "#0f172a", muted: "#475569", dim: "#64748b",
+  chrome: "#111729", foreground: "#ffffff", muted: "#ffffffb3", dim: "#ffffff80",
+  background: "#ffffff26", raised: "#ffffff0d", input: "#ffffff1a",
+  selected: "#ffffff26", hover: "#ffffff1a", border: "#111729",
 };
 const skin = () => ({ ...theme(), ...BAR });
 
@@ -230,7 +233,9 @@ export default class Header extends View {
     // Herdr clears a "done" when the agent's terminal comes on screen; reading the same turn in
     // the chat counts too, and the spaces list keeps that tally (see its lookSeen).
     const done = p?.status === "done" && !(shared(SEEN) ?? []).includes(p.terminal);
-    return h_flex().id("work-header").size_full().pl(16).pr(12).gap(10).items_center()
+    // The Chat | Terminal control is 34px tall, centred in the 50px above the bar's bottom line, so
+    // 8px clear of the top: the right edge keeps the same 8px.
+    return h_flex().id("work-header").size_full().pl(16).pr(8).gap(10).items_center()
       .bg(t.chrome).border_b(1).border_color(t.border).text_size(12.8)
       // A slot of its own, so the name does not shift as the status comes and goes.
       .when(working || done, (el) => el.child(h_flex().w(14).flex_none().items_center().justify_center()

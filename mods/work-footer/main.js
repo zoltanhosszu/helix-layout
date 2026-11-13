@@ -6,11 +6,21 @@
 
 import { View } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, focused, theme, shared } from "herdr";
+import { panes, focused, theme, shared, layout } from "herdr";
 import { agentLine } from "./line.js";
 
 const RUNNING = "chat.running";    // terminals running an agent that reports no status
 const EMPTY = "chat.empty";        // terminals whose conversation the chat shows empty
+const INSET = "chat.inset";        // how far in from the chat's right edge its reply box ends
+
+function find(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+  return null;
+}
 
 // The bar matches the window's header rather than the theme's chrome (see work-header).
 const BAR = {
@@ -37,8 +47,17 @@ export default class WorkFooter extends View {
     const p = this.pane();
     const empty = (shared(EMPTY) ?? []).includes(p?.terminal) && shared("chat.mode") !== "term";
     const row = this.isAgent(p) && !empty ? agentLine(t, p, "#e2e5ea") : null;
-    return h_flex().size_full().px(14).gap(8).items_center().justify_end()
-      .bg(t.chrome).border_t(1).border_color(t.border).text_size(12.8)
+    // Under the chat, the line sits on the conversation's own background and ends where the reply
+    // box above it does: the chat says how far in that is, and an open side panel (this bar runs
+    // under it too) adds its width.
+    const chat = shared("chat.mode") !== "term";
+    const panel = find(layout(), "panel");
+    const right = chat && shared(INSET) != null
+      ? shared(INSET) + (panel && !panel.hidden ? panel.size?.px ?? 0 : 0) : 14;
+    // The conversation's white continues here and turns the bottom-left corner the way the chat
+    // turns the top-left one, on the sidebar panel's colour the block wears (layouts/Helix.json).
+    return h_flex().size_full().pl(14).pr(right).gap(8).items_center().justify_end()
+      .bg(theme().background).rounded_bl(12).text_size(12.8)
       .when(Boolean(row), (el) => el.child(row));
   }
 }

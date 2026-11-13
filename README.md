@@ -16,20 +16,21 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   (the one Claude Code linked to the conversation, else the branch's), a dev server it started, and
   the Chat | Terminal switch.
 - `mods/pane-chat` — the pane header (a clone of Herdr's `pane`), for the Terminal half's splits.
-- `mods/spaces-favicon` — the spaces list (a clone of Herdr's `spaces`), grouped by machine: each
-  machine's CPU and memory load, each web app's favicon, and the tabs under their space with the
-  agent's logo, its pull request and branch (where the agent works, which can be a worktree its
-  terminal never moved to), its dev server's port, and its status. A globe on the row opens the dev
-  server the tab's terminal started (a process of yours listening on a port that answers HTTP,
-  started from a folder under your home, since the conversation began), at the machine's Tailscale
-  address; Basecamp opens at an account, past Launchpad's sign-in. A "done" read in the chat counts
-  as seen. Its icons are in `icons/`.
+- `mods/spaces-favicon` — the sidebar (a clone of Herdr's `spaces`): a rail of machines, each
+  followed by its spaces (a web app's favicon, else a coloured initial, with a dot for an agent
+  working, waiting or done) and a + for a new one, with search and Settings at its foot; beside it,
+  a panel with the tabs of the picked machine's spaces, or of the one picked space. A tab shows its
+  agent's logo, its branch (where the agent works, which can be a worktree its terminal never moved
+  to), its pull request, the port of a dev server it started since the conversation began (click to
+  open it at the machine's Tailscale address; Basecamp opens at an account, past Launchpad's
+  sign-in), and its status. A "done" read in the chat counts as seen. A machine's CPU and memory
+  load are in its tooltip. Its icons are in `icons/`.
 - `mods/quiet-toast` — keeps in-app banners off (sounds stay); the layout names it as its `toast`.
-- `mods/chrome-plain` — the sidebar's top (a clone of Herdr's `workspace-chrome`): search and
-  settings, without the brand badge, Add machine or the sidebar toggle. It and the spaces list wear the sidebar's own
-  dark palette, so the theme dresses only the rest of the window.
-- `mods/work-footer` — the line under the conversation: agent, model with its effort, and
-  permission mode, all read from the session log by the chat. The model and the mode open
+- `mods/chrome-plain` — the sidebar's top (a clone of Herdr's `workspace-chrome`): the name of the
+  machine or space the sidebar shows, on the panel's text edge. It, the spaces list and the window
+  header wear the sidebar's own dark palette, so the theme dresses only the conversation.
+- `mods/work-footer` — the line under the conversation, ending where the reply box does: model with
+  its effort, and permission mode, all read from the session log by the chat. The model and the mode open
   `mods/footer-pick`, which switches them in the agent itself (`/model` and `/effort`, or Claude
   Code's Shift+Tab cycle, pressed all at once and checked once). The line is drawn by `line.js`,
   kept identical in `mods/chat` too, since a mod cannot import from another's folder.

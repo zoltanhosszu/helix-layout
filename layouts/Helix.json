@@ -40,7 +40,7 @@
         }
       ],
       "size": {
-        "px": 268
+        "px": 395
       },
       "min": 44,
       "max": 480,
@@ -77,7 +77,7 @@
                   "content": {
                     "mod": "chat"
                   },
-                  "background": "background"
+                  "background": "#1d2334"
                 },
                 {
                   "id": "main-term",
@@ -147,7 +147,8 @@
           },
           "size": {
             "px": 41
-          }
+          },
+          "background": "#1d2334"
         }
       ],
       "resizable": false
