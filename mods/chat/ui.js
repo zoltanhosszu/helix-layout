@@ -4,7 +4,7 @@
 // high: a tall guess leaves a little space under a message, a short one cuts it off.
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex, TextView, Editor } from "gpui-base";
+import { v_flex, h_flex, TextView } from "gpui-base";
 import { settings } from "herdr";
 
 // Measured off the drawn window (herdr-app shot, decoded): body text steps 20px a line, a fenced
@@ -114,8 +114,8 @@ const BLOCK_CH = 0.46;
 
 /** How many lines one line of a fenced block draws in: monospace, wrapped between words, and a
  *  word longer than a line broken where it must be. */
-function codeLines(line, width) {
-  const per = Math.max(8, Math.floor(width / (BODY * BLOCK_CH)));
+function codeLines(line, width, ch = BODY * BLOCK_CH) {
+  const per = Math.max(8, Math.floor(width / ch));
   let lines = 1, run = 0;
   for (const unit of line.match(/\s+|\S+/g) ?? []) {
     let n = unit.length;
@@ -139,6 +139,7 @@ export function markdownHeight(text, width, spans = null) {
   let code = false, blank = true;
   let table = false;            // the block just counted was a table
   let item = -1;                // the nesting level of the list item just counted, -1 outside a list
+  let carry = 0;                // the text width of an item whose line just broke: its next line is its own
 
   // Markdown joins the lines of a paragraph and wraps the result, so they are counted together:
   // counting each source line on its own made a hard-wrapped message many lines too tall.
@@ -165,7 +166,7 @@ export function markdownHeight(text, width, spans = null) {
       h += CODE_LH * codeLines(line, width - 28);
       continue;
     }
-    if (!line.trim()) { close(); if (!blank) h += table ? 14 : 10; blank = true; item = -1; table = false; continue; }
+    if (!line.trim()) { close(); if (!blank) h += table ? 14 : 10; blank = true; item = -1; table = false; carry = 0; continue; }
 
     // A table: a frame, then every row as tall as its tallest cell at an even column width.
     if (/^\s*\|/.test(line) && TABLE_SEP.test(lines[i + 1] ?? "")) {
@@ -183,6 +184,23 @@ export function markdownHeight(text, width, spans = null) {
       continue;
     }
 
+    // A rule ("---", "***", "___" on a line of its own) stands as a block of its own; under a line
+    // of text, "---" or "===" instead makes that text a heading (setext).
+    const rule = /^\s*([-*_=])(\s*\1){2,}\s*$/.test(line) || /^\s*=+\s*$/.test(line);
+    if (rule && para && item < 0 && /^\s*[-=]/.test(line)) {
+      const fs = BODY * (/^\s*=/.test(line) ? 1.75 : 1.5);
+      h += wrapped(para.text, width, fs) * Math.round(fs * 1.6) + 10;
+      para = null;
+      blank = false;
+      continue;
+    }
+    if (rule && !/^\s*=/.test(line)) {
+      close();
+      h += LH;
+      item = -1;
+      blank = false;
+      continue;
+    }
     blank = false;
     const head = /^(#{1,6})\s/.exec(line);
     if (head) {
@@ -201,8 +219,13 @@ export function markdownHeight(text, width, spans = null) {
       if (item >= 0 && level <= item) h += 4;
       item = level;
       para = { text: line.slice(bullet[0].length), width: width - ITEM * (1 + level), fs: BODY, lh: LH };
+      // An item ending in a hard break ("\\" or two spaces) ends its line there: what follows is
+      // a line of its own within the item, not more of this one.
+      if (/(\\|\s{2})$/.test(line)) { const w = para.width; close(); para = null; carry = w; }
       continue;
     }
+    // A line straight under an item's broken line is still that item's, at its indent.
+    if (!para && carry) { para = { text: line.trim(), width: carry, fs: BODY, lh: LH }; if (!/(\\|\s{2})$/.test(line)) carry = 0; else { close(); para = null; } continue; }
     if (!para) item = -1;
     const quote = /^>\s?/.test(line);
     if (para && !quote) {
@@ -258,9 +281,7 @@ const measured = new Map();
 
 export function rowHeight(row, width, open = false) {
   const key = `${row.k}|${row.id}|${width}|${open}`;
-  // A code row is measured one way while it waits for its highlighted view and another once it has
-  // it (row.view), so that is part of what it is measured by.
-  const sig = `${row.text ?? row.calls?.length ?? ""}|${row.view ? 1 : 0}|${row.h ?? ""}`;
+  const sig = `${row.text ?? row.calls?.length ?? ""}|${row.h ?? ""}`;
   const hit = measured.get(key);
   if (hit && hit.sig === sig && hit.images === row.images) return hit.h;
   if (measured.size > 20000) measured.clear();
@@ -272,9 +293,10 @@ export function rowHeight(row, width, open = false) {
 function measure(row, width, open) {
   switch (row.k) {
     // Mine sit in their own air: GAP above and GAP extra below doubles the space on both sides.
-    case "user": return markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0);
+    case "user": return (rich(row.text) ? Math.ceil(richHeight(row.text, Math.floor(width * USER_W) - PAD_X)) + 6
+      : markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X)) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0);
     case "assistant": return markdownHeight(row.text, width - (row.indent ? ITEM : 0)) + GAP + 4;
-    case "code": return (row.view ? codeHeight(row) : markdownHeight(fence(row), width - (row.indent ? ITEM : 0))) + GAP;
+    case "code": return codeBlockHeight(row, width - (row.indent ? ITEM : 0)) + GAP;
     case "tools": return CHIP + GAP + (open ? row.calls.length * CHIP * 0.8 + 8 : 0);
     case "think": return CHIP + GAP + (open ? markdownHeight(row.text, width - PAD_X) + 12 : 0);
     case "busy": return CHIP + GAP;
@@ -298,7 +320,11 @@ function lane(width, child, end = false, room = 0) {
 // so each becomes a hard break. And a "<" is only a character: markdown reads "<svg …>" as HTML
 // and drops it, which hid pasted markup entirely. Code — fenced, or between backticks — already
 // shows both as they are, so it is left alone.
-const literal = (line) => line.split(/(`+[^`]*`+)/).map((part, i) => (i % 2 ? part : part.replace(/</g, "\\<"))).join("");
+// A line that is only dashes, equals signs, underscores or stars ("---") is kept as typed too:
+// markdown would draw it as a rule, or turn the line above it into a heading.
+const RULE_LINE = /^(\s*)([-=_*])(?=(?:\s*\2){2,}\s*$)/;
+const literal = (line) => line.replace(RULE_LINE, "$1\\$2").split(/(`+[^`]*`+)/)
+  .map((part, i) => (i % 2 ? part : part.replace(/</g, "\\<"))).join("");
 
 export function typedBreaks(text) {
   let fenced = false;
@@ -313,12 +339,68 @@ export function typedBreaks(text) {
   }).join("\n");
 }
 
+// A message of the person's with `code` or a /command in it is drawn here rather than by the
+// markdown renderer, so those look as they did in the reply box: `code` a monospace chip in orange,
+// a /command in blue. Its lines are as typed (markdown's lists and the like are not drawn), each
+// word an item that wraps on its own, and a fenced block in it monospace. Others stay markdown.
+const TOKEN = /(`[^`\n]+`|(?<=^|\s)\/[\w.:-]+(?=\s|$))/;
+const INK = { light: "#c2410c", dark: "#fb923c" }, BLUE = { light: "#2563eb", dark: "#60a5fa" };
+const rich = (text) => TOKEN.test(String(text ?? ""));
+const nbsp = (s) => s.replace(/ /g, "\u00a0");
+
+/** The lines of a rich message: { kind: "text" | "code" | "blank", line }, fence markers dropped. */
+function richLines(text) {
+  const out = [];
+  let fenced = false;
+  for (const line of String(text ?? "").replace(/\n+$/, "").split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue; }
+    out.push({ kind: fenced ? "code" : line.trim() ? "text" : "blank", line });
+  }
+  return out;
+}
+
+function richHeight(text, width) {
+  return richLines(text).reduce((h, l) => h + (l.kind === "code"
+    ? codeLines(l.line.replace(/\t/g, "  "), width, CODE_FS * MONO_CH) * CODE_LH
+    : l.kind === "blank" ? LH : wrapped(l.line, width, BODY) * LH), 0);
+}
+
+function richText(t, text) {
+  const dark = settings()?.dark;
+  const line = (l) => {
+    if (l.kind === "blank") return div().h(LH);
+    if (l.kind === "code") {
+      return div().w_full().font_family("Menlo").text_size(CODE_FS).line_height(`${CODE_LH}px`)
+        .child(l.line.replace(/\t/g, "  ").replace(/^ +/, (m) => "\u00a0".repeat(m.length)) || "\u00a0");
+    }
+    // Words, each with the space after it, so the line breaks between them as text would.
+    const parts = l.line.split(TOKEN).filter((p) => p !== "");
+    const items = [];
+    for (const p of parts) {
+      if (p.startsWith("`") && p.endsWith("`") && p.length > 1) {
+        items.push(div().flex_none().px(4).rounded(4).bg(t.hover).font_family("Menlo").text_size(BODY * 0.9)
+          .text_color(dark ? INK.dark : INK.light).child(p.replace(/`/g, "")));
+      } else if (/^\/[\w.:-]+$/.test(p)) {
+        items.push(div().flex_none().text_color(dark ? BLUE.dark : BLUE.light).child(p));
+      } else {
+        for (const w of p.match(/\s*\S+\s*|\s+/g) ?? []) items.push(div().flex_none().child(nbsp(w)));
+      }
+    }
+    return h_flex().w_full().flex_wrap().items_center().line_height(`${LH}px`).children(items);
+  };
+  return v_flex().w_full().text_size(BODY).children(richLines(text).map(line));
+}
+
+// A message of the person's sits on a light grey (in the dark, the reply box's own fill).
+const BUBBLE = { light: "#eef0f3", dark: "#1c202b" };
+
 function userBubble(t, row, width) {
   return v_flex()
     .max_w(Math.floor(width * USER_W))
     .px(PAD_X / 2).py(PAD_Y / 2).rounded(16)
-    .bg(t.accent + "20").text_color(t.foreground)
-    .child(TextView.markdown(`md-${row.id}`, typedBreaks(row.text)).text_size(BODY).selectable(true))
+    .bg(settings()?.dark ? BUBBLE.dark : BUBBLE.light).text_color(t.foreground)
+    .child(rich(row.text) ? richText(t, row.text)
+      : TextView.markdown(`md-${row.id}`, typedBreaks(row.text)).text_size(BODY).selectable(true))
     .when(Boolean(row.images), (el) => el.child(div().pt(4).text_size(SMALL).text_color(t.dim)
       .child(row.images === 1 ? "1 image" : `${row.images} images`)));
 }
@@ -358,39 +440,40 @@ function think(t, row, open) {
 }
 
 /** A row, drawn inside the virtual list: no handlers here — the list reports the clicks. */
-/** A fenced block drawn as Herdr's code view (main.js makes its state): highlighted, unwrapped
- *  (a long line scrolls sideways), so its height is its line count exactly. */
-export const codeLineHeight = () => Math.round(CODE_FS * EDITOR_LH);
-export const codeFontSize = () => CODE_FS;
-const EDITOR_LH = 1.65, CODE_PY = 10;   // the view's line height to its font size; padding above and below
-// Room the view gets past its lines: its own inner padding and rounding make the content a few
-// pixels taller than lines × line height, and a view any shorter than its content scrolls.
-const CODE_SLACK = 8;
-function codeHeight(row) {
-  return String(row.text ?? "").split("\n").length * codeLineHeight() + CODE_PY * 2 + 2;
+// A fenced block, drawn here rather than by the markdown renderer, so it matches the rest of the
+// chat: the reply box's fill and border, rounded like the tool rows, a slim header with the
+// language and Copy, and the code in monospace under it, wrapped, its indentation kept. A click
+// anywhere on it copies it (main.js); "Copied" stands in for Copy a moment after.
+const CODE_HEAD = 30, CODE_PAD_X = 14, CODE_PAD_Y = 10;
+// Menlo's advance is 0.602 of its size; a little more, so a line counted as fitting does.
+const MONO_CH = 0.61;
+const codeLinesOf = (row) => String(row.text ?? "").replace(/\n+$/, "").split("\n");
+function codeBlockHeight(row, width) {
+  const inner = width - CODE_PAD_X * 2 - 2;
+  const lines = codeLinesOf(row).reduce((n, l) => n + codeLines(l.replace(/\t/g, "  "), inner, CODE_FS * MONO_CH), 0);
+  return CODE_HEAD + 1 + CODE_PAD_Y * 2 + lines * CODE_LH + 2;
 }
-// The view is disabled, so it neither scrolls (it lets the wheel move it past its last line) nor
-// takes the click; a clear layer over the whole block shows the link cursor and a faint tint on
-// hover, and the click goes through to the row, which copies the block (main.js).
-function codeView(t, row, state) {
-  const tint = settings()?.dark ? "#ffffff08" : "#0f172a08";
-  // The slack under the view comes out of the padding below it, so the code sits evenly in its box.
-  return v_flex().relative().w_full().px(12).pt(CODE_PY).pb(CODE_PY - CODE_SLACK).rounded(8).bg(box(t)).border_1().border_color(t.border)
-    .child(Editor.new(state).disabled(true).w_full().h(String(row.text ?? "").split("\n").length * codeLineHeight() + CODE_SLACK))
-    .when(Boolean(row.lang), (el) => el.child(div().absolute().top(6).right(10).text_size(SMALL * 0.85)
-      .text_color(t.dim).child(row.lang)))
-    .child(div().id(`code-cover-${row.id}`).absolute().inset_0().rounded(8).cursor_pointer()
-      .hover((st) => st.bg(tint)).tooltip("Copy"));
+function codeBlock(t, row, copied) {
+  const shown = (l) => l.replace(/\t/g, "  ").replace(/^ +/, (m) => "\u00a0".repeat(m.length)) || "\u00a0";
+  return v_flex().id(`code-${row.id}`).w_full().rounded(10).overflow_hidden().bg(box(t))
+    .border_1().border_color(t.border).cursor_pointer().hover((st) => st.border_color(t.dim))
+    .child(h_flex().h(CODE_HEAD).flex_none().px(CODE_PAD_X - 2).items_center().justify_between()
+      .border_b(1).border_color(t.border).text_size(SMALL * 0.92)
+      .child(div().text_color(t.dim).child(row.lang || "code"))
+      .child(div().text_color(copied ? t.foreground : t.dim).child(copied ? "Copied" : "Copy")))
+    .child(v_flex().px(CODE_PAD_X).py(CODE_PAD_Y).font_family("Menlo").text_size(CODE_FS).line_height(`${CODE_LH}px`)
+      .text_color(t.foreground)
+      .children(codeLinesOf(row).map((l) => div().w_full().child(shown(l)))));
 }
 
-export function rowView(row, t, width, open, state = null) {
+export function rowView(row, t, width, open, copied = false) {
   switch (row.k) {
     case "user": return lane(width, userBubble(t, row, width), true, GAP);
     case "assistant": return lane(width, v_flex().w_full().text_color(t.foreground).when(Boolean(row.indent), (el) => el.pl(ITEM))
       .child(TextView.markdown(`md-${row.id}`, row.text || "").text_size(BODY).selectable(true)));
     // A row of its own, which is what makes a click on it copy it (main.js).
-    case "code": return lane(width, v_flex().w_full().text_color(t.foreground).when(Boolean(row.indent), (el) => el.pl(ITEM))
-      .child(state && row.view ? codeView(t, row, state) : TextView.markdown(`md-${row.id}`, fence(row)).text_size(BODY).selectable(true)));
+    case "code": return lane(width, v_flex().w_full().when(Boolean(row.indent), (el) => el.pl(ITEM))
+      .child(codeBlock(t, row, copied)));
     case "tools": return lane(width, tools(t, row, width, open));
     case "think": return lane(width, think(t, row, open));
     case "tail": return div().h(TAIL + (row.h ?? 0));

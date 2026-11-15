@@ -160,6 +160,16 @@ export class Servers {
     return out.sort((a, b) => a.ports[0] - b.ports[0]);
   }
 
+  /** Where a server is opened: the address Tailscale Serve publishes it at, else its machine's
+   *  tailnet name when it listens beyond its loopback, else localhost (on this computer; one on
+   *  another machine that only listens on its loopback has no address here). */
+  address(s) {
+    const port = s.ports[0];
+    if (s.url) return s.url;
+    if (s.host && !s.loopback) return `http://${s.host}:${port}`;
+    return s.machine ? null : `http://localhost:${port}`;
+  }
+
   /** The port a server is shown by: on another machine its tailnet one (Serve's, when it publishes it). */
   port(s) {
     const at = s.machine && s.url ? s.url.match(/^\w+:\/\/[^/:]+:(\d+)/)?.[1] ?? null : null;

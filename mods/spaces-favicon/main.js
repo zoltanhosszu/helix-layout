@@ -53,6 +53,7 @@ const SEEN = "chat.seen";
 const META = "chat.meta";
 // The name of the picked machine or space, for the bar above the sidebar.
 const TITLE = "sidebar.title";
+const TAB_SERVERS = "sidebar.servers";   // tab -> the address of the dev server its terminal started
 const TITLE_MACHINE = "sidebar.machine";   // the machine the panel shows, "" for this computer
 const PR_MS = 60000;   // between asking GitHub about one branch's pull request
 // A machine's load for its row, asked of each in turn: CPU over all its cores (sampled from
@@ -631,6 +632,9 @@ export default class Spaces extends View {
       // Only what this conversation started: one cleared since begins with none of the last one's.
       const began = Date.parse(meta[term ?? ""]?.started ?? "") || 0;
       const served = this.servers.of(terms.map((p) => p.terminal), folders, agent || probed ? began : 0);
+      // Noted by tab for the window header's "Open server", which offers the first of them.
+      const first = served[0] && this.servers.address(served[0]);
+      if (first) this.tabServers[c.id] = first;
       const line = shell
         // Under the name rather than under the icon: past the 16px icon and its 8px gap.
         ? div().h(21).pl(16 + SECTION).truncate().text_size(14).text_color(W50).child("terminal")
@@ -1052,6 +1056,10 @@ export default class Spaces extends View {
     if (changed) setShared("space.colors", kept);
     const rows = this.ordered();
     this.noteTab();
+    // The dev server each tab's terminal started, as an address the header can open (tabRows fills
+    // it in as it draws them); published only when it changes.
+    const servedBefore = JSON.stringify(this.tabServers ?? {});
+    this.tabServers = {};
     // The agents list used to set this; without it agent.next and agent.prev lose their order.
     setAgentOrder(rows.flatMap((r) => agents().filter((a) => a.space === r.w.id)).map((a) => a.address));
     // The bar above the sidebar names what the panel shows (mods/chrome-plain draws it).
@@ -1063,9 +1071,11 @@ export default class Spaces extends View {
     if (shared(TITLE_MACHINE) !== machine) setShared(TITLE_MACHINE, machine);
     // Narrowed to the rail's width, the sidebar is the rail alone.
     // A 4px band of the sidebar's own navy along the window's foot, under the panel as under the
-    // conversation (mods/work-footer draws its half).
-    return h_flex().size_full().min_h(0).pb(4).bg(t.chrome).text_size(13)
+    // conversation (the chat draws its half).
+    const view = h_flex().size_full().min_h(0).pb(4).bg(t.chrome).text_size(13)
       .child(this.rail(t, rows))
       .when(!narrow(), (el) => el.child(this.panel(t, rows)));
+    if (JSON.stringify(this.tabServers) !== servedBefore) setShared(TAB_SERVERS, this.tabServers);
+    return view;
   }
 }

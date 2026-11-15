@@ -8,11 +8,11 @@
 // the screen is wrapped to the pane and scrolled away, the log is the whole conversation.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle, EditorState } from "gpui-base";
+import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand, notify, window as win } from "herdr";
 import { Log, findServer, machineOf } from "./log.js";
 import { Commands } from "./commands.js";
-import { column, rowHeight, rowView, scale, body, box, codeFontSize, SCREEN } from "./ui.js";
+import { column, rowHeight, rowView, scale, body, box, SCREEN } from "./ui.js";
 import { agentLine, agentLogo } from "./line.js";
 
 const STACK = "main", CHAT = "main-chat", TERM = "main-term";
@@ -176,10 +176,6 @@ export function screenModel(lines) {
 // A long command shows its first lines until asked for all of it: a heredoc can run to hundreds.
 // A font by name: the generic "monospace" is not resolved here and falls back to the UI font.
 const MONO = "Menlo";
-// A fence's language as the code view names it.
-const CODE_LANG = { js: "javascript", jsx: "javascript", mjs: "javascript", ts: "typescript", tsx: "typescript",
-  rb: "ruby", py: "python", sh: "bash", shell: "bash", zsh: "bash", console: "bash", yml: "yaml",
-  rs: "rust", md: "markdown", htm: "html", erb: "html", golang: "go", "c++": "cpp", cs: "csharp" };
 const CODE_LINES = 8, CODE_CHARS = 700;
 function clip(code, open) {
   const lines = String(code).split("\n");
@@ -272,7 +268,6 @@ export default class Chat extends View {
     this.files = [];           // images pasted into this message, waiting to go with it
 
     this.asks = new Map();     // terminal -> { at, ask }: the question last read on its screen
-    this.codes = new Map();    // code row id -> its highlighted view (see syncCode)
     this.input = TextareaState.new({ placeholder: "", rows: 1 });
     this.input.set_auto_grow(1, 8);
     this.input.on("change", (_e, cx) => {
@@ -517,7 +512,6 @@ export default class Chat extends View {
       if (this.shown() && await this.readHint(a)) cx.notify();
       const log = this.log(a);
       const changed = await log.pull();
-      if (this.syncCode(log)) cx.notify();
       this.settle(log);
       this.publishMeta(a, log);
       await this.checkServer(findServer(log.rows), a, cx);
@@ -1042,57 +1036,15 @@ export default class Chat extends View {
     if (text) this.toClipboard(String(text), cx);
   }
 
-  /** Each fenced block of the shown conversation gets Herdr's code view: highlighted in the
-   *  theme's colours, read-only, no line numbers or folding. A view is retained state, made here
-   *  (not while drawing) and kept by row; one whose row has gone is released, and all are made
-   *  again when the theme turns light or dark. True when any was made or let go. */
-  syncCode(log) {
-    const t = theme();
-    const mode = settings()?.dark ? "dark" : "light";
-    let moved = false;
-    if (this.codeMode !== mode) {
-      for (const st of this.codes.values()) { try { st.release(); } catch { /* gone */ } }
-      this.codes.clear();
-      this.codeMode = mode;
-      moved = true;
-    }
-    const want = new Set();
-    for (const row of log.rows) {
-      if (row.k !== "code") continue;
-      want.add(row.id);
-      if (this.codes.has(row.id)) { row.view = true; continue; }
-      try {
-        this.codes.set(row.id, EditorState.new({
-          language: CODE_LANG[String(row.lang ?? "").toLowerCase()] ?? (String(row.lang ?? "").toLowerCase() || "text"),
-          value: String(row.text ?? ""), readonly: true, line_numbers: false, folding: false, soft_wrap: false,
-          font_family: MONO, font_size: codeFontSize(),
-          syntax: {
-            keyword: t.ansi5, string: t.ansi2, "string.escape": t.ansi6, comment: t.dim, function: t.ansi4,
-            type: t.ansi3, number: t.ansi1, boolean: t.ansi1, constant: t.ansi6, variable: t.foreground,
-            operator: t.muted, punctuation: t.muted,
-          },
-        }));
-        // A click into the block would put a text caret in it: the keyboard goes back to the reply
-        // box instead (the click itself copies the block, see hit).
-        this.codes.get(row.id).on("focus", () => this.input.focus());
-        row.view = true;
-        moved = true;
-      } catch { /* this build can't: the block stays plain */ }
-    }
-    for (const [id, st] of this.codes) {
-      if (want.has(id)) continue;
-      try { st.release(); } catch { /* gone */ }
-      this.codes.delete(id);
-      moved = true;
-    }
-    return moved;
-  }
-
   /** A click on a code block copies it; on anything else it opens or folds that row. */
   hit(key, cx, rows) {
     const row = rows.find((r) => r.id === key);
     if (row?.k !== "code") { this.toggle(key, cx); return; }
     this.toClipboard(String(row.text), cx);
+    // Its header says "Copied" for a moment (the notification for it is kept quiet in this layout).
+    this.copiedRow = key;
+    cx.notify();
+    cx.timer?.after(1500, () => { if (this.copiedRow === key) { this.copiedRow = null; cx.notify(); } });
   }
 
   toClipboard(text, cx) {
@@ -1183,7 +1135,7 @@ export default class Chat extends View {
       .child(v_virtual_list(id, rows.length, sizes, (i) => rows[i].id, (range) => {
         if (range.end >= rows.length) this.follow = true;
         const out = [];
-        for (let i = range.start; i < range.end; i++) out.push(rowView(rows[i], t, w, this.open.has(rows[i].id), this.codes.get(rows[i].id)));
+        for (let i = range.start; i < range.end; i++) out.push(rowView(rows[i], t, w, this.open.has(rows[i].id), this.copiedRow === rows[i].id));
         return out;
       }).track_scroll(this.scroll).on_item_click((key, cx) => this.hit(key, cx, rows))
         .on_item_secondary_click((key, _e, cx) => this.copyRow(key, cx, rows)))

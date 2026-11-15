@@ -215,7 +215,10 @@ export default class Header extends View {
     const t = skin();
     const p = this.pane();
     // An agent's dev server, from its conversation; a plain terminal in the same folder has none.
-    const server = this.isAgent(p) ? (shared(SERVERS) ?? {})[p?.cwd ?? ""] ?? null : null;
+    // An agent's dev server: the address its conversation named, else the one the sidebar found its
+    // terminal started (the port its row shows). A plain terminal in the same folder has none.
+    const server = this.isAgent(p)
+      ? (shared(SERVERS) ?? {})[p?.cwd ?? ""] ?? (shared("sidebar.servers") ?? {})[p?.tab ?? ""] ?? null : null;
     const pr = this.shownPr();
     // The Chat | Terminal control is 34px tall, centred in the 50px above the bar's bottom line, so
     // 8px clear of the top: the right edge keeps the same 8px.
