@@ -70,5 +70,16 @@
     "cmd-left": "send:\u0001",
     "cmd-right": "send:\u0005",
     "cmd-backspace": "send:\u0015"
+  },
+  "layout:Helix": {
+    "cmd-1": "spaces-favicon.tab-1",
+    "cmd-2": "spaces-favicon.tab-2",
+    "cmd-3": "spaces-favicon.tab-3",
+    "cmd-4": "spaces-favicon.tab-4",
+    "cmd-5": "spaces-favicon.tab-5",
+    "cmd-6": "spaces-favicon.tab-6",
+    "cmd-7": "spaces-favicon.tab-7",
+    "cmd-8": "spaces-favicon.tab-8",
+    "cmd-9": "spaces-favicon.tab-9"
   }
 }

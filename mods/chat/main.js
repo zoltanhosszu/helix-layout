@@ -31,6 +31,7 @@ const HINT_MS = 2500;               // how often the agent's own prompt line is 
 const PROMPT = "\u276f\u00a0";
 const EMPTY = "chat.empty";
 const SEEN = "chat.seen";
+const CMD_HELD = "chat.cmd";        // ⌘ held while typing in the reply box, for the sidebar's ⌘1–9 keys
 const AGENT_LOGO = { "claude-code": ["claude", "#d97757"], claude: ["claude", "#d97757"], codex: ["codex", null],
   cursor: ["cursor", null], "cursor-agent": ["cursor", null] };           // agents whose finished turn has been read here, kept by the spaces list
 const ASK_KEYS = "ChatAsk";   // key context of the reply box while a question is up and it is empty   // terminals shown empty here, whose footer line moves into the view
@@ -309,6 +310,14 @@ export default class Chat extends View {
     });
     // A paste the box could not take as text is an image (or a file): it goes to the message.
     this.input.on("paste_other", (_e, cx) => cx.spawn((cx) => this.pasteImage(cx)));
+    // Leaving the box lets go of ⌘ as far as the sidebar knows (its key-up is not heard elsewhere),
+    // unless the box has the keyboard back a moment later: ⌘1–9 switches tabs, the chat hands the
+    // keyboard back to the box, and ⌘ is still down with no new event to say so.
+    this.input.on("focus", () => { this.inputFocused = true; });
+    this.input.on("blur", (_e, cx) => {
+      this.inputFocused = false;
+      cx?.timer?.after(1500, () => { if (!this.inputFocused) this.holdCmd(false); });
+    });
     // Bound on the box itself ("Input"), under the context the composer sets while a question is
     // up: bound later than the box's own arrows, at the same depth, these win.
     cx.bind_keys([
@@ -554,6 +563,10 @@ export default class Chat extends View {
     if (insertedNewline(now, this.last) || insertedNewline(now, this.prev)) return;
     try { this.input.replace("\n"); } catch { /* an older box: leave the text as typed */ }
     this.last = this.input.value();
+  }
+
+  holdCmd(on) {
+    if (Boolean(shared(CMD_HELD)) !== on) setShared(CMD_HELD, on);
   }
 
   /** The commands the shown agent takes, fetched when not known or old. Without `cx`, only what is known. */
@@ -1292,6 +1305,10 @@ export default class Chat extends View {
             // terminal. The box takes those keys itself, so they are bound in a context of their
             // own (see init), which is only here while that is so.
             .when(Boolean(ask) && !(this.last ?? "").trim(), (el) => el.key_context(ASK_KEYS))
+            // ⌘ held on its own while typing here: the sidebar shows the ⌘1–9 keys on its rows
+            // (it never holds the keyboard itself, so it can't tell).
+            .on_modifiers_changed((e) => this.holdCmd(Boolean(e?.modifiers?.platform)
+              && !e.modifiers.shift && !e.modifiers.alt && !e.modifiers.control))
             .when(Boolean(menu), (el) => el.key_context(SLASH_KEYS))
             .on_action("chat:slash-up", (_e, cx) => { this.slashStep(-1); cx.notify(); })
             .on_action("chat:slash-down", (_e, cx) => { this.slashStep(1); cx.notify(); })

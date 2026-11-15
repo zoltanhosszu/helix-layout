@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, agents, machines, panes, focused, run, openOverlay, exec, hc, appHome, theme, setAgentOrder, shared, setShared, watchFolder, window, layout, updates } from "herdr";
+import { spaces, agents, machines, panes, focused, run, openOverlay, exec, hc, appHome, theme, setAgentOrder, shared, setShared, watchFolder, window, layout, updates, nextCommand } from "herdr";
 import { Servers } from "./servers.js";
 
 function find(node, id) {
@@ -133,6 +133,13 @@ const iconBox = () => h_flex().relative().size(ICON).flex_none().items_center().
 // A plain terminal wears agent-terminal (>_).
 const AGENT_LOGO = { "claude-code": ["claude", "#d97757"], claude: ["claude", "#d97757"], codex: ["codex", "#ffffff"],
   cursor: ["cursor", "#ffffff"], "cursor-agent": ["cursor", "#ffffff"], terminal: ["terminal", "#ffffff"] };
+
+/** A key as a small keycap: the digit in monospace, in a rounded, outlined box. */
+function keycap(n) {
+  return h_flex().flex_none().min_w(22).h(22).px(5).items_center().justify_center().rounded(6)
+    .border_1().border_color("#ffffff33").bg(W05).font_family("Menlo").text_size(12).text_color("#ffffffcc")
+    .child(String(n));
+}
 
 // An agent's status, a 16px mark in a 24px box: turning in its logo's place while it works, and at
 // the end of its row red while it waits on you, blue once it is done; nothing while it is idle.
@@ -267,6 +274,23 @@ export default class Spaces extends View {
     this.prs = {};           // where() + branch -> { at, number }: the branch's pull request, if any
     cx.timer.every(2000, (cx) => cx.spawn((cx) => this.lookPr(cx)));
     this.servers = new Servers();
+    // ⌘1–9 in this layout (keys.json, layout:Helix): the Nth tab the panel shows, across all the
+    // picked machine's spaces, top to bottom.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        const n = Number(/^tab-(\d)$/.exec(c)?.[1] ?? 0);
+        // A ⌘N press means ⌘ is down: the keys stay up through the switch, whatever has the
+        // keyboard meanwhile (the chat lets go of them when ⌘ is released in its box).
+        if (n && !shared("chat.cmd")) setShared("chat.cmd", true);
+        const pick = n ? this.numbered()[n - 1] : null;
+        if (pick) {
+          if (!pick.space.active) run("space.select", { id: pick.space.id });
+          run("tab.select", { id: pick.tab.id });
+        }
+        cx.notify();
+      }
+    });
     cx.timer.every(1000, (cx) => cx.spawn((cx) => this.servers.scan(cx)));
   }
 
@@ -618,6 +642,8 @@ export default class Spaces extends View {
       const agent = list.find((a) => a.tab === c.id);
       const probed = !agent && ps.some((p) => p.tab === c.id && p.terminal && this.running[p.terminal]?.agent);
       const on = c.id === here;
+      const position = shared("chat.cmd") ? this.numbered().findIndex((x) => x.tab.id === c.id) + 1 : 0;
+      const keyNumber = position >= 1 && position <= 9 ? position : 0;
       const term = ps.find((p) => p.tab === c.id && p.terminal)?.terminal ?? null;
       const status = this.seenDone(agent)
         ?? (probed && (shared(WORKING) ?? []).includes(term) ? "working" : null);
@@ -654,7 +680,9 @@ export default class Spaces extends View {
             .when(Boolean(logo), (el) => el.child(logo))
             .child(div().min_w(0).truncate().text_size(16).child(c.name)))
           .when(Boolean(line), (el) => el.child(line)))
-        .child(statusMark(status) ?? iconBox());
+        // While ⌘ is held (in the chat's reply box), the first nine tabs the panel shows wear the key
+        // that selects each (see numbered).
+        .child(keyNumber > 0 ? keycap(keyNumber) : statusMark(status) ?? iconBox());
     });
   }
 
@@ -707,6 +735,14 @@ export default class Spaces extends View {
       this.ordering.machines = [...moved];
     }
     return out.filter(r => this.shown.has(r.w.id));
+  }
+
+  /** The tabs ⌘1–9 reach, in the order the panel shows them: every unfolded space of the picked
+   *  machine, each space's tabs in turn. */
+  numbered() {
+    const m = this.current().machine ?? null;
+    return this.ordered().filter((r) => (r.w.machine ?? null) === m && !this.foldedSpaces.has(r.w.id))
+      .flatMap((r) => (r.w.tabs ?? []).map((tab) => ({ space: r.w, tab })));
   }
 
   /** The machines the rail lists: this computer, then every other one known, by name. */

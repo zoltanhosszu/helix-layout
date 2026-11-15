@@ -36,7 +36,9 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   header wear the sidebar's own dark palette, so the theme dresses only the conversation.
 - `mods/spacer` — an empty block, for a margin on one side only (layout padding is per axis).
 - `mods/new-menu-installed` — Herdr's new menu (the + buttons), listing only installed agents.
-- `keys.json` — the key bindings, including `cmd-k` for the agent's suggested reply.
+- `keys.json` — the key bindings, including `cmd-k` for the agent's suggested reply, and in this
+  layout `cmd-1`…`cmd-9` for the Nth tab the sidebar shows across the machine's spaces (holding ⌘
+  in the reply box shows each row's number).
 - `programs.json` — runs Codex as plain `codex`: the `--no-daemon` Herdr adds is refused by current Codex.
 
 The `.d.ts` and `jsconfig.json` files Herdr writes into every mod folder are left out; it puts them
