@@ -565,8 +565,9 @@ export default class Chat extends View {
     this.last = this.input.value();
   }
 
+  /** What ⌘ is held for: "tab", "machine", or false. */
   holdCmd(on) {
-    if (Boolean(shared(CMD_HELD)) !== on) setShared(CMD_HELD, on);
+    if ((shared(CMD_HELD) || false) !== on) setShared(CMD_HELD, on);
   }
 
   /** The commands the shown agent takes, fetched when not known or old. Without `cx`, only what is known. */
@@ -1305,10 +1306,13 @@ export default class Chat extends View {
             // terminal. The box takes those keys itself, so they are bound in a context of their
             // own (see init), which is only here while that is so.
             .when(Boolean(ask) && !(this.last ?? "").trim(), (el) => el.key_context(ASK_KEYS))
-            // ⌘ held on its own while typing here: the sidebar shows the ⌘1–9 keys on its rows
-            // (it never holds the keyboard itself, so it can't tell).
-            .on_modifiers_changed((e) => this.holdCmd(Boolean(e?.modifiers?.platform)
-              && !e.modifiers.shift && !e.modifiers.alt && !e.modifiers.control))
+            // ⌘ held while typing here, on its own ("tab": the sidebar shows the ⌘1–9 keys on its
+            // rows) or with ⌥ ("machine": the ⌘⌥1–9 keys on the rail). The sidebar never holds the
+            // keyboard itself, so it can't tell.
+            .on_modifiers_changed((e) => {
+              const m = e?.modifiers ?? {};
+              this.holdCmd(!m.platform || m.shift || m.control ? false : m.alt ? "machine" : "tab");
+            })
             .when(Boolean(menu), (el) => el.key_context(SLASH_KEYS))
             .on_action("chat:slash-up", (_e, cx) => { this.slashStep(-1); cx.notify(); })
             .on_action("chat:slash-down", (_e, cx) => { this.slashStep(1); cx.notify(); })

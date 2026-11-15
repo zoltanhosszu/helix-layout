@@ -275,14 +275,22 @@ export default class Spaces extends View {
     cx.timer.every(2000, (cx) => cx.spawn((cx) => this.lookPr(cx)));
     this.servers = new Servers();
     // ⌘1–9 in this layout (keys.json, layout:Helix): the Nth tab the panel shows, across all the
-    // picked machine's spaces, top to bottom.
+    // picked machine's spaces, top to bottom; ⌘⌥1–9 the Nth machine in the rail.
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         const n = Number(/^tab-(\d)$/.exec(c)?.[1] ?? 0);
         // A ⌘N press means ⌘ is down: the keys stay up through the switch, whatever has the
         // keyboard meanwhile (the chat lets go of them when ⌘ is released in its box).
-        if (n && !shared("chat.cmd")) setShared("chat.cmd", true);
+        if (n && shared("chat.cmd") !== "tab") setShared("chat.cmd", "tab");
+        // ⌘⌥1–9: the Nth machine in the rail, as a click on it would pick it.
+        const k = Number(/^machine-(\d)$/.exec(c)?.[1] ?? 0);
+        if (k) {
+          const rows = this.ordered();
+          const names = this.machineNames(rows);
+          if (k <= names.length) this.goTo(names[k - 1], rows, cx);
+          if (shared("chat.cmd") !== "machine") setShared("chat.cmd", "machine");
+        }
         const pick = n ? this.numbered()[n - 1] : null;
         if (pick) {
           if (!pick.space.active) run("space.select", { id: pick.space.id });
@@ -642,7 +650,7 @@ export default class Spaces extends View {
       const agent = list.find((a) => a.tab === c.id);
       const probed = !agent && ps.some((p) => p.tab === c.id && p.terminal && this.running[p.terminal]?.agent);
       const on = c.id === here;
-      const position = shared("chat.cmd") ? this.numbered().findIndex((x) => x.tab.id === c.id) + 1 : 0;
+      const position = shared("chat.cmd") === "tab" ? this.numbered().findIndex((x) => x.tab.id === c.id) + 1 : 0;
       const keyNumber = position >= 1 && position <= 9 ? position : 0;
       const term = ps.find((p) => p.tab === c.id && p.terminal)?.terminal ?? null;
       const status = this.seenDone(agent)
@@ -865,6 +873,9 @@ export default class Spaces extends View {
           .when(!connected, (el) => el.child(div().absolute().right(-2).bottom(-2).size(10).rounded(5)
             .border_2().border_color(t.chrome).bg(off))))
         .when(Boolean(badge), (el) => el.child(badge))
+        // ⌘⌥ held (in the chat's reply box): the key that picks it, over the icon's corner.
+        .when(shared("chat.cmd") === "machine" && i < 9, (el) => el.child(div().absolute().right(2).bottom(2)
+          .child(keycap(i + 1).bg(t.chrome))))
         .tooltip(tip)
         .on_click((_e, cx) => this.goTo(m, rows, cx))];
     });
