@@ -17,7 +17,7 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   the window's navy. Commands run with `!` show as code, without their output. Typing `/`
   offers Claude Code's commands and the agent machine's skills (`commands.js`). The logos are in
   `mods/chat/logos`.
-- `mods/work-header` — the window header: Files and Changes, its pull request
+- `mods/work-header` — the window header: the tab's name, Files and Changes, its pull request
   (the one Claude Code linked to the conversation, else the branch's), a dev server it started, and
   the Chat | Terminal switch.
 - `mods/pane-chat` — the pane header (a clone of Herdr's `pane`), for the Terminal half's splits.
@@ -27,7 +27,8 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   takes the icon's place on hover) with a + for a new tab, and New for a new space under them. A
   tab shows its agent's logo, its branch (where the agent works, which can be a worktree its
   terminal never moved to), its pull request, the port of a dev server it started since the
-  conversation began, and its status. Going back to a machine returns to its last tab, and closing
+  conversation began, and its status. At the panel's foot, the picked machine's CPU and memory
+  over the last minute or so, as two small dot graphs. Going back to a machine returns to its last tab, and closing
   a tab stays on its machine. A "done" read in the chat counts as seen. Its icons are in `icons/`.
 - `mods/row-menu` — the right-click menu of a tab's row: Herdr's tab items and Copy branch name.
 - `mods/quiet-toast` — keeps in-app banners off (sounds stay); the layout names it as its `toast`.

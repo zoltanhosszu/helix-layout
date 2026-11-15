@@ -222,11 +222,16 @@ export default class Header extends View {
     const pr = this.shownPr();
     // The Chat | Terminal control is 34px tall, centred in the 50px above the bar's bottom line, so
     // 8px clear of the top: the right edge keeps the same 8px.
-    return h_flex().id("work-header").size_full().pl(16).pr(8).gap(10).items_center()
+    // The tab's name on the left, after a short hairline at the bar's left edge, which is the
+    // sidebar's right edge.
+    const f = focused();
+    const name = spaces().flatMap((s) => s.tabs ?? []).find((c) => c.id === f?.tab)?.name ?? "";
+    return h_flex().id("work-header").relative().size_full().pl(16).pr(8).gap(10).items_center()
       .bg(t.chrome).border_b(1).border_color(t.border).text_size(12.8)
+      .child(div().absolute().left(0).top(15).w(1).h(20).bg(BAR.input))
       // The agent's name, logo and status are in the footer, by the reply box; this keeps the
       // buttons on the right.
-      .child(div().flex_1())
+      .child(div().flex_1().min_w(0).truncate().text_size(16).text_color(t.foreground).child(name))
       .child(this.panelButton(t, "files", "Files", "mods/files/file.svg"))
       .child(this.panelButton(t, "changes", "Changes", "mods/changes/changes.svg"))
       .when(Boolean(pr), (el) => el.child(this.chip(t, "head-pr", `#${pr.number}`,

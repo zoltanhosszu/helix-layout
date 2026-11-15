@@ -58,8 +58,11 @@ const TITLE_MACHINE = "sidebar.machine";   // the machine the panel shows, "" fo
 const PR_MS = 60000;   // between asking GitHub about one branch's pull request
 // A machine's load for its row, asked of each in turn: CPU over all its cores (sampled from
 // /proc/stat on Linux, the processes' own share on macOS) and memory in use (Activity Monitor's
-// "memory used": app, wired and compressed), both in percent.
-const LOAD_MS = 5000;
+// "memory used": app, wired and compressed), both in percent. The picked machine is asked more
+// often, for the graphs at the panel's foot: its last GRAPH_COLS answers, a column each.
+const LOAD_MS = 5000, LOAD_PICKED_MS = 2000;
+const GRAPH_COLS = 24, GRAPH_ROWS = 9;
+const CPU_INK = "#4f81ef", MEM_INK = "#34b7be";
 const LOAD = `
 import json, os, subprocess, time
 os.environ["PATH"] = os.environ.get("PATH", "") + ":/usr/sbin:/usr/bin:/bin:/sbin"
@@ -306,7 +309,8 @@ export default class Spaces extends View {
   async lookLoad(cx) {
     if (this.loadBusy) return;
     const names = ["", ...machines().filter((m) => m.name && m.layout === "ready").map((m) => m.name)];
-    const due = names.filter((n) => Date.now() - (this.load[n]?.at ?? 0) >= LOAD_MS)
+    const picked = this.pick?.machine ?? "";
+    const due = names.filter((n) => Date.now() - (this.load[n]?.at ?? 0) >= (n === picked ? LOAD_PICKED_MS : LOAD_MS))
       .sort((a, b) => (this.load[a]?.at ?? 0) - (this.load[b]?.at ?? 0))[0];
     if (due === undefined) return;
     this.loadBusy = true;
@@ -315,8 +319,10 @@ export default class Spaces extends View {
     try {
       const r = await exec("python3", ["-c", LOAD], { on: due || undefined, timeout: 10000 });
       const got = r.code === 0 ? JSON.parse(r.stdout || "{}") : {};
-      this.load[due] = { cpu: got.cpu ?? null, ram: got.ram ?? null, at: Date.now() };
-      if (got.cpu !== was?.cpu || got.ram !== was?.ram) cx.notify();
+      const keep = (list, v) => (v == null ? list ?? [] : [...(list ?? []), v].slice(-GRAPH_COLS));
+      this.load[due] = { cpu: got.cpu ?? null, ram: got.ram ?? null, at: Date.now(),
+        cpus: keep(was?.cpus, got.cpu), rams: keep(was?.rams, got.ram) };
+      cx.notify();
     } catch { /* the machine is away: keep what it showed */ }
     this.loadBusy = false;
   }
@@ -936,13 +942,39 @@ export default class Spaces extends View {
   panelList(children) {
     // The panel is a lighter sheet with its top-left corner rounded, set into the sidebar.
     // No gap of its own: each space's 8px padding is all that stands between it and the hairlines,
-    // the same as at its sides.
-    return v_flex().id("panel-list").flex_1().min_w(0).h_full().pb(16)
+    // the same as at its sides. The picked machine's load stays at its foot, under a hairline.
+    return v_flex().flex_1().min_w(0).h_full()
       .on_mouse_up("left", (_e, cx) => { if (this.pressed !== null) { this.pressed = null; this.over = null; cx.notify(); } })
       // Outlined on its top, left and bottom: on the right it meets the conversation directly. Its
       // left corners are rounded alike, and it stops 4px above the window's foot (see render).
       .bg(W05).border_t(1).border_l(1).border_b(1).border_color(W15).rounded_tl(12).rounded_bl(12)
-      .overflow_y_scrollbar().children(children);
+      .child(v_flex().id("panel-list").flex_1().min_h(0).w_full().pb(16).overflow_y_scrollbar().children(children))
+      .map((el) => { const foot = this.loadFoot(); return foot ? el.child(foot) : el; });
+  }
+
+  /** The picked machine's CPU and memory side by side: GRAPH_COLS columns of dots, the newest on
+   *  the right, each as tall as that answer, and the latest in figures underneath. */
+  loadFoot() {
+    const l = this.load[this.pick?.machine ?? ""];
+    if (l?.cpu == null && l?.ram == null) return null;
+    const graph = (list, ink, value, name) => {
+      const cols = [...Array(Math.max(0, GRAPH_COLS - list.length)).fill(null), ...list];
+      return v_flex().flex_1().min_w(0).px(PAD).py(8).gap(4).items_center()
+        .child(h_flex().w_full().h(26).justify_between().items_end().children(cols.map((v) => {
+          // Anything above nothing shows at least its bottom dot.
+          const lit = v == null ? 0 : Math.max(v > 0 ? 1 : 0, Math.round((v / 100) * GRAPH_ROWS));
+          return v_flex().w(2).h_full().gap(1).justify_end()
+            .children(Array.from({ length: lit }, () => div().w(2).h(2).flex_none().rounded(1).bg(ink)));
+        })))
+        .child(h_flex().gap(8).items_center().text_size(14).line_height("18px").text_color("#ffffff")
+          .child(div().font_semibold().child(value == null ? "–" : `${value}%`))
+          .child(div().text_color(W50).child(name)));
+    };
+    return v_flex().w_full().flex_none()
+      .child(div().h(1).w_full().bg(W10))
+      .child(h_flex().w_full()
+        .child(graph(l.cpus ?? [], CPU_INK, l.cpu, "CPU"))
+        .child(graph(l.rams ?? [], MEM_INK, l.ram, "MEM")));
   }
 
   /** One space in the panel: its name and a chevron that folds it (when the panel lists a whole
