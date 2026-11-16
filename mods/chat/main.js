@@ -238,8 +238,8 @@ function insertedNewline(now, was) {
 // beside it. A layout block can only round all four corners, so the block wears the sidebar
 // panel's colour (layouts/Helix.json) and this draws the sheet on it, rounded on that one corner.
 const PANE = { radius: 12 };
-const EDGE_LINE = "#3f4452";
-const PANEL = "#ffffff0d";        // the sidebar panel's colour: 5% white over the window's frosted navy
+const EDGE_LINE = "#ffffff26";    // 15% white, as the sidebar panel's outline it continues
+const PANEL = "#ffffff12";        // the sidebar panel's colour: 7% white over the window's frosted navy
 const SHEET = { light: "#fcfdfe", dark: "#11141c" };   // the conversation's own background, not the theme's
 
 const folder = (cwd) => {
@@ -1095,7 +1095,7 @@ export default class Chat extends View {
   segmented(t) {
     const seg = (id, label, on, child) => div().id(id).px(8).h(22).flex().items_center().rounded(5)
       .text_size(12).font_medium()
-      .bg(on ? t.background : "#00000000").text_color(on ? t.foreground : t.dim)
+      .bg(on ? t.surface : "#00000000").text_color(on ? t.foreground : t.dim)
       .when(!on, (el) => el.hover((s) => s.text_color(t.foreground)))
       .on_click(() => this.pick(child))
       .child(label);
@@ -1201,7 +1201,7 @@ export default class Chat extends View {
     const req = ask && !ask.choice ? this.request(ask) : {};
     const cut = clip(req.code ?? "", this.askOpen);
     const option = (o) => h_flex().id(`ask-${o.n}`).h(28).px(10).gap(7).flex_none().items_center().rounded(8)
-      .border_1().border_color(o.on ? t.accent : t.input).bg(o.on ? t.accent + "1a" : t.background)
+      .border_1().border_color(o.on ? t.accent : t.input).bg(o.on ? t.accent + "1a" : t.surface)
       .text_size(body() * 0.85).text_color(t.foreground).cursor_pointer()
       .hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => cx.spawn((cx) => this.answer(o.n, cx)))
@@ -1210,7 +1210,7 @@ export default class Chat extends View {
       .child(div().min_w(0).truncate().child(o.label));
     // An answer to the agent's own question: its label, and what it means under it.
     const choice = (o) => h_flex().id(`ask-${o.n}`).w_full().px(10).py(7).gap(9).items_start().rounded(8)
-      .border_1().border_color(o.on ? t.accent : t.input).bg(o.on ? t.accent + "1a" : t.background)
+      .border_1().border_color(o.on ? t.accent : t.input).bg(o.on ? t.accent + "1a" : t.surface)
       .cursor_pointer().hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => cx.spawn((cx) => this.answer(o.n, cx)))
       .child(div().flex_none().text_size(body() * 0.85).text_color(t.dim).child(String(o.n)))
@@ -1257,7 +1257,7 @@ export default class Chat extends View {
       .on_click(() => this.input.focus())
       // What the agent is waiting on, answered by its number exactly as in the terminal.
       .when(Boolean(ask), (el) => el.child(v_flex().w_full().max_w(column(this.width)).gap(8).px(12).py(10)
-        .rounded(14).bg(t.canvas).border_1().border_color(t.accent + "55")
+        .rounded(14).bg(box(t)).border_1().border_color(t.accent + "55")
         // What it is about to do: the tool, what it says it is doing, the exact command or file,
         // and why it is asking — each its own part rather than the terminal's lines in a heap.
         .when(Boolean(ask.title), (e2) => e2.child(div().text_size(body() * 0.72).font_semibold().text_color(t.muted).child(ask.title)))
@@ -1265,7 +1265,7 @@ export default class Chat extends View {
         // The command wraps like any text; no scroll box (text inside one is not laid out here). A
         // long one shows its start, and a click shows it all.
         .when(Boolean(req.code), (e2) => e2.child(v_flex().id("ask-code").w_full().px(10).py(8).gap(4).rounded(8)
-          .bg(t.background).border_1().border_color(t.border)
+          .bg(t.surface).border_1().border_color(t.border)
           .when(cut.more, (el) => el.cursor_pointer().on_click((_e, cx) => { this.askOpen = !this.askOpen; cx.notify(); }))
           .child(div().w_full().font_family(MONO).text_size(body() * 0.78).text_color(t.foreground).child(cut.text))
           .when(cut.more, (el) => el.child(div().text_size(body() * 0.72).text_color(t.accent)
@@ -1281,7 +1281,7 @@ export default class Chat extends View {
             // The highlighted option's drawing, beside the list rather than through it; it follows
             // the highlight, and the next question's own.
             .when(Boolean(ask.preview), (el) => el.child(v_flex().flex_1().min_w(0).px(10).py(8).rounded(8)
-              .overflow_hidden().bg(t.background).border_1().border_color(t.border)
+              .overflow_hidden().bg(t.surface).border_1().border_color(t.border)
               .font_family(MONO).text_size(body() * 0.75).text_color(t.foreground)
               .children(ask.preview.map((l) => div().whitespace_nowrap().child(l || "\u00a0")))))
           : h_flex().w_full().flex_wrap().gap(7).items_center().children(ask.options.map(option)))))

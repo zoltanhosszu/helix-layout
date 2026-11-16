@@ -43,7 +43,9 @@ export const body = () => BODY;
 export const USER_W = 0.78;
 // The fill of the reply box and of a folded run of tools or thought: in the dark, a step up from
 // the conversation's own #11141c; in the light, the theme's canvas.
-export const box = (t) => (settings()?.dark ? "#1c202b" : t.canvas);
+// Solid in light mode too: the layout makes the theme's canvas see-through for the window's blur
+// (layouts/Helix.json), so this is the light theme's own canvas colour.
+export const box = (t) => (settings()?.dark ? "#1c202b" : "#fafaf9");
 const ITEM = 22;              // how far a list item's text stands in from its number   // the user bubble's share of the reading column
 
 /** The reading column: SCREEN.column wide on screen, or the pane if that is narrower. */

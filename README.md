@@ -3,7 +3,7 @@
 A Herdr layout: every agent tab is a chat you read and reply in, with the terminal one click away.
 
 - `layouts/Helix.json` — the window: sidebar, header, the Chat/Terminal stack, the side panels.
-  The window is frosted glass (`window_blur`): an 85% navy tint over the blurred desktop, with
+  The window is frosted glass (`window_blur`): a 90% navy tint over the blurred desktop, with
   the theme's `background` and `canvas` made transparent so the desktop shows through. As Herdr
   only applies the root's colours, the terminal pane sits on the theme's `surface` instead, and
   Herdr's own `files` and `changes` mods need their card's `.bg(t.background)` changed to
@@ -33,12 +33,14 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   tab shows its agent's logo, its branch (where the agent works, which can be a worktree its
   terminal never moved to), its pull request, the port of a dev server it started since the
   conversation began, and its status. At the panel's foot, the picked machine's CPU and memory
-  over the last minute or so, as two small dot graphs. Going back to a machine returns to its last tab, and closing
+  as rings (yellow from 80%), its hottest CPU die and its network in Mbps; cells that don't fit
+  the width are left out. Collapsed (the button in the bar above, or dragging the sidebar under
+  260px), the panel is a rail of icons: each space's, each tab's agent. Going back to a machine returns to its last tab, and closing
   a tab stays on its machine. A "done" read in the chat counts as seen. Its icons are in `icons/`.
 - `mods/row-menu` — the right-click menu of a tab's row: Herdr's tab items and Copy branch name.
 - `mods/quiet-toast` — keeps in-app banners off (sounds stay); the layout names it as its `toast`.
 - `mods/chrome-plain` — the sidebar's top (a clone of Herdr's `workspace-chrome`): the name of the
-  machine or space the sidebar shows, on the panel's text edge. It, the spaces list and the window
+  machine or space the sidebar shows, on the panel's text edge, and the button that collapses it. It, the spaces list and the window
   header wear the sidebar's own dark palette, so the theme dresses only the conversation.
 - `mods/spacer` — an empty block, for a margin on one side only (layout padding is per axis).
 - `mods/new-menu-installed` — Herdr's new menu (the + buttons), listing only installed agents.

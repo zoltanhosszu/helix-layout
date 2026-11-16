@@ -45,7 +45,7 @@
       "size": {
         "px": 395
       },
-      "min": 44,
+      "min": 128,
       "max": 480,
       "background": "#00000000",
       "resizable": false
@@ -165,7 +165,7 @@
       "resizable": false
     }
   ],
-  "background": "#111729d9",
+  "background": "#0b0f1ce6",
   "terminal_padding": [
     14,
     12

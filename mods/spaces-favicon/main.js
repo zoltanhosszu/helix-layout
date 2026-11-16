@@ -4,7 +4,7 @@
 // ports and its agent's status. Worktree spaces sit after their checkout's. In the rail, click to
 // pick, right-click for a space's menu, drag to reorder.
 
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, agents, machines, panes, focused, run, openOverlay, exec, hc, appHome, theme, setAgentOrder, shared, setShared, watchFolder, window, layout, updates, nextCommand } from "herdr";
 import { Servers } from "./servers.js";
@@ -19,7 +19,14 @@ function find(node, id) {
 }
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 100;
+// Collapsed from the bar above it (mods/chrome-plain), the panel is as narrow as the rail: each
+// space its icon, each tab its agent's logo, the hairlines between spaces kept, no load at the foot.
+const COLLAPSED = "sidebar.collapsed";
+const compact = () => Boolean(shared(COLLAPSED));
+// Dragged narrower than this, the sidebar snaps to the collapsed view (two rails wide); dragged
+// back out past it, it opens again at whatever width the drag leaves it.
+const SNAP = 260, FOLDED_PX = 128;
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -56,20 +63,23 @@ const TITLE = "sidebar.title";
 const TAB_SERVERS = "sidebar.servers";   // tab -> the address of the dev server its terminal started
 const TITLE_MACHINE = "sidebar.machine";   // the machine the panel shows, "" for this computer
 const PR_MS = 60000;   // between asking GitHub about one branch's pull request
-// A machine's load for its row, asked of each in turn: CPU over all its cores (sampled from
-// /proc/stat on Linux, the processes' own share on macOS) and memory in use (Activity Monitor's
-// "memory used": app, wired and compressed), both in percent. The picked machine is asked more
-// often, for the graphs at the panel's foot: its last GRAPH_COLS answers, a column each.
+// A machine's load, asked of each in turn: CPU over all its cores (sampled from /proc/stat on
+// Linux, the processes' own share on macOS), memory in use (Activity Monitor's "memory used": app,
+// wired and compressed), both in percent; its hottest CPU die in °C (Apple's own sensors through
+// IOKit on macOS, which needs no root; the thermal zones on Linux); and the bytes its network
+// interfaces have moved so far, which two answers apart make a rate. The picked machine, whose
+// figures the panel's foot shows, is asked more often.
 const LOAD_MS = 5000, LOAD_PICKED_MS = 2000;
-const GRAPH_COLS = 24, GRAPH_ROWS = 9;
-const CPU_INK = "#4f81ef", MEM_INK = "#34b7be";
+const GAUGE_WARN = 80;   // from here a gauge turns from blue to yellow
+const GAUGE_OK = "#4f81ef", GAUGE_HOT = "#ec9a32";
 const LOAD = `
 import json, os, subprocess, time
 os.environ["PATH"] = os.environ.get("PATH", "") + ":/usr/sbin:/usr/bin:/bin:/sbin"
 def run(*a):
     try: return subprocess.run(a, capture_output=True, text=True, timeout=5).stdout
     except Exception: return ""
-cpu = ram = None
+cpu = ram = temp = None
+rx = tx = 0
 if os.path.exists("/proc/stat"):
     def sample():
         f = [int(x) for x in open("/proc/stat").readline().split()[1:]]
@@ -78,6 +88,15 @@ if os.path.exists("/proc/stat"):
     cpu = 100 * (1 - (i1 - i0) / max(1, t1 - t0))
     m = dict((l.split(":")[0], int(l.split()[1])) for l in open("/proc/meminfo"))
     ram = 100 * (1 - m.get("MemAvailable", m["MemFree"]) / m["MemTotal"])
+    zones = []
+    for z in os.listdir("/sys/class/thermal") if os.path.isdir("/sys/class/thermal") else []:
+        try: zones.append(int(open(f"/sys/class/thermal/{z}/temp").read()) / 1000)
+        except Exception: pass
+    temp = max(zones) if zones else None
+    for l in open("/proc/net/dev").readlines()[2:]:
+        name, f = l.split(":", 1)
+        f = f.split()
+        if name.strip() != "lo": rx += int(f[0]); tx += int(f[8])
 else:
     total = sum(float(x) for x in run("ps", "-A", "-o", "%cpu=").split() if x.replace(".", "", 1).isdigit())
     cpu = total / (os.cpu_count() or 1)
@@ -91,7 +110,48 @@ else:
     size = int(run("sysctl", "-n", "hw.memsize").strip() or 0)
     used = vm.get("Pages active", 0) + vm.get("Pages wired down", 0) + vm.get("Pages occupied by compressor", 0)
     if size: ram = 100 * used * page / size
-print(json.dumps({"cpu": round(min(cpu, 100)) if cpu is not None else None, "ram": round(min(ram, 100)) if ram is not None else None}))
+    # The interfaces' own rows (<Link#n>); en* only, as a VPN's tunnel counts the same bytes again.
+    for l in run("netstat", "-ibn").splitlines()[1:]:
+        f = l.split()
+        if len(f) > 7 and f[0].startswith("en") and f[2].startswith("<Link#"):
+            try: rx += int(f[-5]); tx += int(f[-2])
+            except ValueError: pass
+    try:
+        import ctypes, ctypes.util
+        V = ctypes.c_void_p
+        io = ctypes.cdll.LoadLibrary(ctypes.util.find_library("IOKit"))
+        cf = ctypes.cdll.LoadLibrary(ctypes.util.find_library("CoreFoundation"))
+        for fn, res, args in [
+            (cf.CFDictionaryCreateMutable, V, [V, ctypes.c_long, V, V]), (cf.CFNumberCreate, V, [V, ctypes.c_int, V]),
+            (cf.CFStringCreateWithCString, V, [V, ctypes.c_char_p, ctypes.c_uint32]), (cf.CFDictionarySetValue, None, [V, V, V]),
+            (cf.CFArrayGetCount, ctypes.c_long, [V]), (cf.CFArrayGetValueAtIndex, V, [V, ctypes.c_long]),
+            (cf.CFStringGetCString, ctypes.c_bool, [V, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]),
+            (io.IOHIDEventSystemClientCreate, V, [V]), (io.IOHIDEventSystemClientSetMatching, None, [V, V]),
+            (io.IOHIDEventSystemClientCopyServices, V, [V]), (io.IOHIDServiceClientCopyEvent, V, [V, ctypes.c_int64, ctypes.c_int32, ctypes.c_int64]),
+            (io.IOHIDServiceClientCopyProperty, V, [V, V]), (io.IOHIDEventGetFloatValue, ctypes.c_double, [V, ctypes.c_int32])]:
+            fn.restype, fn.argtypes = res, args
+        cfs = lambda x: cf.CFStringCreateWithCString(None, x.encode(), 0x08000100)
+        def cfn(x):
+            v = ctypes.c_int(x)
+            return cf.CFNumberCreate(None, 9, ctypes.byref(v))
+        match = cf.CFDictionaryCreateMutable(None, 0, ctypes.addressof(V.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")),
+            ctypes.addressof(V.in_dll(cf, "kCFTypeDictionaryValueCallBacks")))
+        cf.CFDictionarySetValue(match, cfs("PrimaryUsagePage"), cfn(0xff00))
+        cf.CFDictionarySetValue(match, cfs("PrimaryUsage"), cfn(5))
+        client = io.IOHIDEventSystemClientCreate(None)
+        io.IOHIDEventSystemClientSetMatching(client, match)
+        services = io.IOHIDEventSystemClientCopyServices(client)
+        dies = []
+        for i in range(cf.CFArrayGetCount(services) if services else 0):
+            sv = cf.CFArrayGetValueAtIndex(services, i)
+            name, buf = io.IOHIDServiceClientCopyProperty(sv, cfs("Product")), ctypes.create_string_buffer(128)
+            if not (name and cf.CFStringGetCString(name, buf, 128, 0x08000100) and b"tdie" in buf.value): continue
+            ev = io.IOHIDServiceClientCopyEvent(sv, 15, 0, 0)
+            if ev: dies.append(io.IOHIDEventGetFloatValue(ev, 15 << 16))
+        temp = max(dies) if dies else None
+    except Exception: pass
+r = lambda v: round(min(v, 100)) if v is not None else None
+print(json.dumps({"cpu": r(cpu), "ram": r(ram), "temp": round(temp) if temp else None, "rx": rx, "tx": tx}))
 `;
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 // A tab has a folder of its own — tabs of one space often sit in different worktrees — so its
@@ -122,7 +182,7 @@ const skin = () => ({ ...theme(), ...SIDE });
 // spaces beside a panel of tabs, white at three strengths for text, hover and selection, and the
 // design's own icons in ./icons — each one
 // colour, so each is drawn as a vector in that colour (an image of an SVG goes soft when scaled).
-const W05 = "#ffffff0d", W10 = "#ffffff1a", W15 = "#ffffff26", W50 = "#ffffff80";
+const W05 = "#ffffff0d", W07 = "#ffffff12", W10 = "#ffffff1a", W15 = "#ffffff26", W25 = "#ffffff40", W50 = "#ffffff80";
 const RAIL = 64;   // the rail: a 48px cell and 8px either side
 // The UI's "SF Pro" is the variable font, whose semibold draws as bold here; the Display family
 // has a real Semibold file, which is what the design's semibold names want.
@@ -131,6 +191,36 @@ const ICON = 24, PAD = 16, GAP = 12, SECTION = 8;
 const icon = (name) => `mods/spaces-favicon/icons/${name}.svg`;
 // The icons carry their own 50% opacity; tinting them white keeps it.
 const glyphIcon = (name) => svg(icon(name)).size(ICON).flex_none().text_color("#ffffff");
+// A 30px ring for a percentage: a faint full circle, and over it an arc from the top, clockwise,
+// as long as the share, in blue or (from GAUGE_WARN) yellow, with the figure in its middle.
+// Paths take percentages of the box; round caps are dots at the arc's ends.
+const GAUGE = 30, GAUGE_R = 12.7, GAUGE_W = 4;
+const at = (deg) => {
+  const a = ((deg - 90) * Math.PI) / 180;
+  return [`${((GAUGE / 2 + GAUGE_R * Math.cos(a)) / GAUGE) * 100}%`, `${((GAUGE / 2 + GAUGE_R * Math.sin(a)) / GAUGE) * 100}%`];
+};
+const arcPath = (deg) => {
+  const r = `${(GAUGE_R / GAUGE) * 100}%`;
+  let p = PathBuilder.stroke(GAUGE_W).move_to(...at(0));
+  // In halves at most, as one arc can't go all the way round.
+  for (let from = 0; from < deg; from += 180) p = p.arc_to(r, r, 0, false, true, ...at(Math.min(deg, from + 180)));
+  return p.build();
+};
+const dot = (deg) => {
+  const [x, y] = at(deg).map((v) => (parseFloat(v) / 100) * GAUGE);
+  return div().absolute().left(x - GAUGE_W / 2).top(y - GAUGE_W / 2).size(GAUGE_W).rounded_full();
+};
+function gauge(v) {
+  const deg = Math.max(0, Math.min(100, v ?? 0)) * 3.6;
+  const ink = (v ?? 0) >= GAUGE_WARN ? GAUGE_HOT : GAUGE_OK;
+  return div().relative().size(GAUGE).flex_none()
+    .child(globalThis.window.paint_path(arcPath(360), Background.solid("#ffffff").opacity(0.1)).absolute().top(0).left(0).size_full())
+    .when(deg > 0, (el) => el
+      .child(globalThis.window.paint_path(arcPath(deg), ink).absolute().top(0).left(0).size_full())
+      .child(dot(0).bg(ink)).child(dot(deg).bg(ink)))
+    .child(h_flex().absolute().top(0).left(0).size_full().items_center().justify_center()
+      .text_size(10).font_bold().text_color("#ffffff").child(v == null ? "–" : String(v)));
+}
 const iconBox = () => h_flex().relative().size(ICON).flex_none().items_center().justify_center();
 // The agents with a logo of their own in ./icons (agent-<name>.svg), and the colour each is drawn in.
 // A plain terminal wears agent-terminal (>_).
@@ -272,6 +362,18 @@ export default class Spaces extends View {
     // `git status` walks the whole tree, on another machine a process there:
     // only when its answer could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
+    // Snap to the collapsed view when the sidebar is dragged narrow, and out of it when dragged wide.
+    cx.timer.every(120, () => {
+      const px = find(layout(), "sidebar")?.size?.px;
+      if (px == null) return;
+      if (compact()) {
+        if (px >= SNAP) setShared(COLLAPSED, false);
+        else if (Math.abs(px - FOLDED_PX) > 1) run("layout.resize", { id: "sidebar", px: FOLDED_PX });
+      } else if (px < SNAP) {
+        setShared(COLLAPSED, true);
+        run("layout.resize", { id: "sidebar", px: FOLDED_PX });
+      }
+    });
     this.load = {};          // machine ("" here) -> { cpu, ram, at }
     cx.timer.every(1000, (cx) => cx.spawn((cx) => this.lookLoad(cx)));
     this.prs = {};           // where() + branch -> { at, number }: the branch's pull request, if any
@@ -319,9 +421,12 @@ export default class Spaces extends View {
     try {
       const r = await exec("python3", ["-c", LOAD], { on: due || undefined, timeout: 10000 });
       const got = r.code === 0 ? JSON.parse(r.stdout || "{}") : {};
-      const keep = (list, v) => (v == null ? list ?? [] : [...(list ?? []), v].slice(-GRAPH_COLS));
-      this.load[due] = { cpu: got.cpu ?? null, ram: got.ram ?? null, at: Date.now(),
-        cpus: keep(was?.cpus, got.cpu), rams: keep(was?.rams, got.ram) };
+      // Megabits a second each way, from the bytes moved since the answer before.
+      const now = Date.now(), secs = (now - (was?.sampled ?? 0)) / 1000;
+      const rate = (bytes, before) => (before != null && secs > 0 && secs < 60 && bytes >= before
+        ? ((bytes - before) * 8) / 1e6 / secs : null);
+      this.load[due] = { cpu: got.cpu ?? null, ram: got.ram ?? null, temp: got.temp ?? null, at: now, sampled: now,
+        rx: got.rx, tx: got.tx, down: rate(got.rx, was?.rx), up: rate(got.tx, was?.tx) };
       cx.notify();
     } catch { /* the machine is away: keep what it showed */ }
     this.loadBusy = false;
@@ -675,13 +780,30 @@ export default class Spaces extends View {
       // Noted by tab for the window header's "Open server", which offers the first of them.
       const first = served[0] && this.servers.address(served[0]);
       if (first) this.tabServers[c.id] = first;
+      if (compact()) {
+        // A 48px cell like the rail's, around the 20px logo; its state a dot on the logo's corner.
+        const s = STATUS[status];
+        return h_flex().id(`space-tab-${c.id}`).relative().size(48).flex_none().items_center().justify_center()
+          .rounded(8).map((el) => (on ? el.bg(W25) : el.hover((st) => st.bg(W15))))
+          .tooltip(c.name)
+          .on_mouse_down("right", () => openOverlay({ mod: "row-menu", kind: "popup", width: 220, height: 200,
+            props: { target: { id: c.id, space: w.id }, branch: git?.branch ?? null } }))
+          .on_click(() => {
+            if (!w.active) run("space.select", { id: w.id });
+            run("tab.select", { id: c.id });
+          })
+          .when(Boolean(kind), (el) => el.child(svg(icon(`agent-${kind[0]}`)).size(20).flex_none().text_color(kind[1])))
+          .when(Boolean(s) && !keyNumber, (el) => el.child(div().absolute().right(9).top(9).size(10).rounded(5)
+            .border_2().border_color(t.chrome).bg(s[1])))
+          .when(keyNumber > 0, (el) => el.child(div().absolute().right(2).bottom(2).child(keycap(keyNumber).bg(t.chrome))));
+      }
       const line = shell
         // Under the name rather than under the icon: past the 16px icon and its 8px gap.
         ? div().h(21).pl(16 + SECTION).truncate().text_size(14).text_color(W50).child("terminal")
         : git ? this.subtitle(git, t, this.prFor(term, tabWhere(w, c, ps), git), served) : null;
       return h_flex().id(`space-tab-${c.id}`).w_full().flex_none().px(PAD).gap(GAP)
         .items_center().rounded(ROW_RADIUS)
-        .map((el) => (on ? el.bg(W15) : el.hover((st) => st.bg(W10))))
+        .map((el) => (on ? el.bg(W25) : el.hover((st) => st.bg(W15))))
         // Herdr's tab items (Rename, New tab, Close) and, on a branch, Copy branch name (mods/row-menu).
         .on_mouse_down("right", () => openOverlay({ mod: "row-menu", kind: "popup", width: 220, height: 200,
           props: { target: { id: c.id, space: w.id }, branch: git?.branch ?? null } }))
@@ -902,7 +1024,7 @@ export default class Spaces extends View {
    *  pointer. */
   cell(id, on, child) {
     return h_flex().id(id).relative().size(48).flex_none().items_center().justify_center().rounded(8)
-      .map((el) => (on ? el.bg(W10) : el.hover((st) => st.bg(W10))))
+      .map((el) => (on ? el.bg(W25) : el.hover((st) => st.bg(W15))))
       .child(child);
   }
 
@@ -930,9 +1052,14 @@ export default class Spaces extends View {
     }
     // A hairline across the whole panel closes each space, the last one too; under them, New makes
     // another space on this machine.
-    const rule = () => div().h(1).w_full().flex_none().bg(W10);
-    const newSpace = div().w_full().p(SECTION).child(h_flex().id("panel-new-space").w_full().px(PAD).py(8).gap(SECTION)
-      .items_center().rounded(ROW_RADIUS).hover((st) => st.bg(W10))
+    const rule = () => div().h(1).w_full().flex_none().bg(W15);
+    const newSpace = compact()
+      ? div().w_full().p(SECTION).flex().justify_center().child(h_flex().id("panel-new-space").size(48).items_center()
+        .justify_center().rounded(8).hover((st) => st.bg(W15)).tooltip("New space")
+        .on_click(() => run("space.new", { machine: m ?? "" }))
+        .child(svg(icon("plus")).size(20).text_color("#ffffff")))
+      : div().w_full().p(SECTION).child(h_flex().id("panel-new-space").w_full().px(PAD).py(8).gap(SECTION)
+      .items_center().rounded(ROW_RADIUS).hover((st) => st.bg(W15))
       .on_click(() => run("space.new", { machine: m ?? "" }))
       .child(svg(icon("plus")).size(20).flex_none().text_color("#ffffff"))
       .child(div().flex_1().min_w(0).h(24).text_size(16).text_color(W50).child("New")));
@@ -947,34 +1074,56 @@ export default class Spaces extends View {
       .on_mouse_up("left", (_e, cx) => { if (this.pressed !== null) { this.pressed = null; this.over = null; cx.notify(); } })
       // Outlined on its top, left and bottom: on the right it meets the conversation directly. Its
       // left corners are rounded alike, and it stops 4px above the window's foot (see render).
-      .bg(W05).border_t(1).border_l(1).border_b(1).border_color(W15).rounded_tl(12).rounded_bl(12)
+      .bg(W07).border_t(1).border_l(1).border_b(1).border_color(W15).rounded_tl(12).rounded_bl(12)
       .child(v_flex().id("panel-list").flex_1().min_h(0).w_full().pb(16).overflow_y_scrollbar().children(children))
-      .map((el) => { const foot = this.loadFoot(); return foot ? el.child(foot) : el; });
+      .map((el) => { const foot = compact() ? null : this.loadFoot(); return foot ? el.child(foot) : el; });
   }
 
-  /** The picked machine's CPU and memory side by side: GRAPH_COLS columns of dots, the newest on
-   *  the right, each as tall as that answer, and the latest in figures underneath. */
+  /** The picked machine's load across the panel's foot, four figures between hairlines: CPU and
+   *  memory as rings that fill with their percentage (blue, yellow from GAUGE_WARN), the hottest
+   *  CPU die, and the network's upload and download in Mbps. */
   loadFoot() {
     const l = this.load[this.pick?.machine ?? ""];
     if (l?.cpu == null && l?.ram == null) return null;
-    const graph = (list, ink, value, name) => {
-      const cols = [...Array(Math.max(0, GRAPH_COLS - list.length)).fill(null), ...list];
-      return v_flex().flex_1().min_w(0).px(PAD).py(8).gap(4).items_center()
-        .child(h_flex().w_full().h(26).justify_between().items_end().children(cols.map((v) => {
-          // Anything above nothing shows at least its bottom dot.
-          const lit = v == null ? 0 : Math.max(v > 0 ? 1 : 0, Math.round((v / 100) * GRAPH_ROWS));
-          return v_flex().w(2).h_full().gap(1).justify_end()
-            .children(Array.from({ length: lit }, () => div().w(2).h(2).flex_none().rounded(1).bg(ink)));
-        })))
-        .child(h_flex().gap(8).items_center().text_size(14).line_height("18px").text_color("#ffffff")
-          .child(div().font_semibold().child(value == null ? "–" : `${value}%`))
-          .child(div().text_color(W50).child(name)));
-    };
+    // Nothing in a cell wraps; a cell that would not fit is left out instead, the least telling
+    // first (temperature, then network, then memory), as measured across the foot's own width.
+    const value = (text) => div().text_size(10).font_bold().whitespace_nowrap().text_color("#ffffff").child(text);
+    const cell = (top, name) => v_flex().flex_1().min_w(0).px(4).gap(4).items_center().justify_center()
+      .child(h_flex().h(30).items_center().justify_center().child(top))
+      .child(div().text_size(12).whitespace_nowrap().text_color(W50).child(name));
+    const iconOver = (name, text) => v_flex().gap(2).items_center()
+      .child(svg(icon(name)).size(16).flex_none().text_color("#ffffff")).child(value(text));
+    const mbps = (v) => (v == null ? "–" : v >= 100 ? String(Math.round(v)) : v.toFixed(1));
+    const divider = () => div().w(1).flex_none().self_stretch().bg(W15);
+    // Each with the width it needs to show whole, in the order they sit; `keep` ranks them.
+    const cells = [
+      { name: "cpu", need: 56, keep: 0, el: () => cell(gauge(l.cpu), "CPU") },
+      { name: "temp", need: 56, keep: 3, el: () => cell(iconOver("thermometer", l.temp == null ? "–" : `${l.temp}º`), "Temp") },
+      { name: "memory", need: 64, keep: 1, el: () => cell(gauge(l.ram), "Memory") },
+      { name: "network", need: 76, keep: 2, el: () => cell(h_flex().gap(12).items_center()
+        .child(iconOver("arrow-up", mbps(l.up)))
+        .child(iconOver("arrow-down", mbps(l.down))), "Network") },
+    ];
+    const room = this.footWidth ?? Infinity;
+    const shown = new Set();
+    let used = 0;
+    for (const c of [...cells].sort((a, b) => a.keep - b.keep)) {
+      const add = c.need + (shown.size ? 1 : 0);
+      if (used + add > room && shown.size) break;
+      shown.add(c.name);
+      used += add;
+    }
+    const row = cells.filter((c) => shown.has(c.name)).flatMap((c, i) => (i ? [divider(), c.el()] : [c.el()]));
     return v_flex().w_full().flex_none()
-      .child(div().h(1).w_full().bg(W10))
-      .child(h_flex().w_full()
-        .child(graph(l.cpus ?? [], CPU_INK, l.cpu, "CPU"))
-        .child(graph(l.rams ?? [], MEM_INK, l.ram, "MEM")));
+      .child(div().h(1).w_full().bg(W15))
+      // As far below the hairline as above the panel's foot.
+      .child(h_flex().w_full().py(16).items_stretch()
+        .on_size_change((size, cx) => {
+          if (Math.abs((this.footWidth ?? 0) - size.width) < 1) return;
+          this.footWidth = size.width;
+          cx.notify();
+        })
+        .children(row));
   }
 
   /** One space in the panel: its name and a chevron that folds it (when the panel lists a whole
@@ -984,21 +1133,18 @@ export default class Spaces extends View {
     const folded = titled && this.foldedSpaces.has(w.id);
     // The chevron that folds the space takes the project icon's place while the pointer is on the
     // title, and stays while the space is folded, pointing at the rows it hides.
-    // Lit across 24px under the pointer like the + beside it; negative margins keep it in the
-    // icon's 16px slot, so the name does not move.
-    const fold = h_flex().id(`space-chevron-${w.id}`).size(ICON).mx(-4).my(-4).flex_none().items_center().justify_center()
-      .rounded(6).hover((st) => st.bg(W10))
+    // Its square is the icon's own, 16px with 4px corners, so the swap keeps the same shape.
+    const fold = h_flex().id(`space-chevron-${w.id}`).size(16).flex_none().items_center().justify_center()
+      // The whole title folds it, so the chevron is lit while the pointer is anywhere on the title.
+      .rounded(4).when(this.overTitle === w.id, (el) => el.bg(W15))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        folded ? this.foldedSpaces.delete(w.id) : this.foldedSpaces.add(w.id);
-        localStorage.setItem("spaces.folded", JSON.stringify([...this.foldedSpaces]));
-        cx.notify();
-      })
+      .on_click((_e, cx) => this.fold(w, folded, cx))
       .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(16).text_color(W50));
     // A new tab is the + at the title's end, over the rows' status column. A space shown alone has
     // no title; its + is in the bar above the sidebar (mods/chrome-plain).
     const plus = h_flex().id(`space-new-${w.id}`).size(ICON).flex_none().items_center().justify_center()
-      .rounded(6).hover((st) => st.bg(W10)).tooltip("New tab")
+      .rounded(6).hover((st) => st.bg(W15)).tooltip("New tab")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => this.newTab(w, cx))
       .child(glyphIcon("plus"));
     // The project's icon before its name (the chevron while hovered), the + at the end. Dragging the title onto
@@ -1026,6 +1172,8 @@ export default class Spaces extends View {
         const from = this.pressed, over = this.over;
         this.pressed = null;
         this.over = null;
+        // Let go where it was pressed, without dragging away: a click, which folds the space.
+        if (titled && from === w.id && over === w.id) this.fold(w, folded, cx);
         if (from !== null && over === w.id && from !== w.id) {
           const index = spaces().findIndex((s) => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
@@ -1035,9 +1183,31 @@ export default class Spaces extends View {
       .child(this.overTitle === w.id || folded ? fold : this.avatar(w, t, 16))
       .child(div().flex_1().min_w(0).truncate().text_size(14).map(strong).text_color(W50).child(w.name.toUpperCase()))
       .child(plus);
+    // Collapsed: the project's icon alone, which folds the space as its title does.
+    const icon16 = h_flex().id(`space-${w.id}`).w(48).h(32).flex_none().items_center().justify_center().rounded(8)
+      .hover((st) => st.bg(W15)).tooltip(w.name)
+      .on_mouse_down("right", () => this.menu(w))
+      .on_hover((on, cx) => {
+        if (on === (this.overTitle === w.id)) return;
+        this.overTitle = on ? w.id : null;
+        cx.notify();
+      })
+      .on_click((_e, cx) => this.fold(w, folded, cx))
+      // The chevron in the icon's place only while hovered; a folded space keeps its icon too.
+      .child(this.overTitle === w.id
+        ? svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(16).text_color(W50)
+        : this.avatar(w, t, 16));
     return v_flex().w_full().flex_none().p(SECTION).gap(SECTION)
-      .when(titled, (el) => el.child(title))
+      .when(compact(), (el) => el.items_center())
+      .when(titled, (el) => el.child(compact() ? icon16 : title))
       .when(!folded, (el) => el.children(this.tabRows(w, t)));
+  }
+
+  /** Folds a space away under its title, or opens it again; remembered across restarts. */
+  fold(w, folded, cx) {
+    folded ? this.foldedSpaces.delete(w.id) : this.foldedSpaces.add(w.id);
+    localStorage.setItem("spaces.folded", JSON.stringify([...this.foldedSpaces]));
+    cx.notify();
   }
 
   /** The second line of an agent's row: its branch, its pull request, and the port of each dev

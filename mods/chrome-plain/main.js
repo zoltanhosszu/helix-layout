@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, props, updates, layout, shared } from "herdr";
+import { theme, run, props, updates, layout, shared, setShared } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -12,7 +12,11 @@ function find(node, id) {
 }
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 100;
+// The button at the bar's right end folds the sidebar to icons (mods/spaces-favicon draws that):
+// two rails wide, the machines' and the panel's; opened, it is its usual width again.
+const COLLAPSED = "sidebar.collapsed";
+const RAIL = 64, WIDE = 395;
 // The sidebar wears a palette of its own: the deep navy of the reference, rather than whatever
 // chrome the app's theme gives the rest of the window. Only the names the sidebar paints with are
 // replaced — a status colour (working, blocked, done) still comes from the theme, so an agent
@@ -51,8 +55,28 @@ export default class WorkspaceChrome extends View {
     // 88px in: the 64px rail, the panel's 8px and a row's 16px. Search and Settings live at the
     // foot of the rail.
     const title = shared("sidebar.title") ?? "";
+    const folded = Boolean(shared(COLLAPSED));
+    const toggle = () => {
+      if (folded) {
+        // The sidebar (mods/spaces-favicon) leaves the collapsed view itself once it is this wide;
+        // clearing the flag first would have it snap shut again while still narrow.
+        run("layout.resize", { id: "sidebar", px: WIDE });
+      } else {
+        setShared(COLLAPSED, true);
+        run("layout.resize", { id: "sidebar", px: RAIL * 2 });
+      }
+    };
+    // Its right edge 16px in: centred over the panel when that is a rail's width.
+    const fold = h_flex().id("sidebar-fold").size(32).flex_none().items_center().justify_center().rounded(8)
+      .text_color("#ffffff80").hover((st) => st.bg("#ffffff26").text_color("#ffffff"))
+      .tooltip(folded ? "Expand sidebar" : "Collapse sidebar")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click(toggle)
+      .child(svg("mods/chrome-plain/panel-left.svg").size(20));
     // A new space is the New under the machine's spaces in the panel (mods/spaces-favicon).
-    return h_flex().size_full().pl(88).pr(8).gap(8).items_center()
-      .when(!collapsed && Boolean(title), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(16).text_color("#ffffff").child(title)));
+    return h_flex().size_full().pl(folded ? 0 : 88).pr(16).gap(8).items_center()
+      .when(!collapsed && !folded && Boolean(title), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(16).text_color("#ffffff").child(title)))
+      .when(collapsed || folded || !title, (el) => el.child(div().flex_1()))
+      .when(!collapsed, (el) => el.child(fold));
   }
 }

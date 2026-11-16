@@ -62,7 +62,7 @@ export default class Pane extends View {
       .pr(8)
       .gap(8)
       .items_center()
-      .bg(t.background)
+      .bg(t.surface)
       .border_b(1)
       .border_color(t.border)
       .text_size(12.8)
