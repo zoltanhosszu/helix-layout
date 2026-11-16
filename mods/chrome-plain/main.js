@@ -52,7 +52,7 @@ export default class WorkspaceChrome extends View {
     // foot of the rail.
     const title = shared("sidebar.title") ?? "";
     // A new space is the New under the machine's spaces in the panel (mods/spaces-favicon).
-    return h_flex().size_full().bg(t.chrome).pl(88).pr(8).gap(8).items_center()
+    return h_flex().size_full().pl(88).pr(8).gap(8).items_center()
       .when(!collapsed && Boolean(title), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(16).text_color("#ffffff").child(title)));
   }
 }

@@ -227,7 +227,7 @@ export default class Header extends View {
     const f = focused();
     const name = spaces().flatMap((s) => s.tabs ?? []).find((c) => c.id === f?.tab)?.name ?? "";
     return h_flex().id("work-header").relative().size_full().pl(16).pr(8).gap(10).items_center()
-      .bg(t.chrome).border_b(1).border_color(t.border).text_size(12.8)
+      .border_b(1).border_color("#00000000").text_size(12.8)
       .child(div().absolute().left(0).top(15).w(1).h(20).bg(BAR.input))
       // The agent's name, logo and status are in the footer, by the reply box; this keeps the
       // buttons on the right.

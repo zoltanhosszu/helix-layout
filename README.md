@@ -3,6 +3,11 @@
 A Herdr layout: every agent tab is a chat you read and reply in, with the terminal one click away.
 
 - `layouts/Helix.json` — the window: sidebar, header, the Chat/Terminal stack, the side panels.
+  The window is frosted glass (`window_blur`): an 85% navy tint over the blurred desktop, with
+  the theme's `background` and `canvas` made transparent so the desktop shows through. As Herdr
+  only applies the root's colours, the terminal pane sits on the theme's `surface` instead, and
+  Herdr's own `files` and `changes` mods need their card's `.bg(t.background)` changed to
+  `.bg(t.surface)` to stay solid.
   `layouts/Helix.svg` is the picture Settings shows for it.
   There is no tab bar: every tab is a row in the sidebar, and the two halves fill the work area.
 - `mods/chat` — the conversation, read from the terminal's own Claude Code session (found through

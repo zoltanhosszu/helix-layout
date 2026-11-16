@@ -47,7 +47,7 @@
       },
       "min": 44,
       "max": 480,
-      "background": "#111729",
+      "background": "#00000000",
       "resizable": false
     },
     {
@@ -81,7 +81,7 @@
                   "content": {
                     "mod": "chat"
                   },
-                  "background": "#1d2334",
+                  "background": "#00000000",
                   "children": []
                 },
                 {
@@ -98,7 +98,7 @@
                         "height": 42,
                         "position": "top"
                       },
-                      "background": "background",
+                      "background": "surface",
                       "gap": 8,
                       "lone": true
                     }
@@ -155,7 +155,7 @@
                 0,
                 4
               ],
-              "background": "#111729"
+              "background": "#00000000"
             }
           ],
           "padding": 0,
@@ -165,7 +165,7 @@
       "resizable": false
     }
   ],
-  "background": "canvas",
+  "background": "#111729d9",
   "terminal_padding": [
     14,
     12
@@ -175,5 +175,11 @@
     20,
     19
   ],
-  "toast": "quiet-toast"
+  "toast": "quiet-toast",
+  "window_blur": true,
+  "colors": {
+    "canvas": "#00000000",
+    "background": "#00000000"
+  },
+  "terminal_opacity": 0
 }

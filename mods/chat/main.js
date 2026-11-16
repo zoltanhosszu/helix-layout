@@ -239,8 +239,7 @@ function insertedNewline(now, was) {
 // panel's colour (layouts/Helix.json) and this draws the sheet on it, rounded on that one corner.
 const PANE = { radius: 12 };
 const EDGE_LINE = "#3f4452";
-const FOOT = "#111729";           // the header's navy, in the band along the window's right edge
-const PANEL = "#1d2334";          // the sidebar panel's colour (5% white over that navy)
+const PANEL = "#ffffff0d";        // the sidebar panel's colour: 5% white over the window's frosted navy
 const SHEET = { light: "#fcfdfe", dark: "#11141c" };   // the conversation's own background, not the theme's
 
 const folder = (cwd) => {
@@ -1350,7 +1349,7 @@ export default class Chat extends View {
   // frame carrying the line is square on its left, so the line stays straight over the sheet's
   // left corners, and wears the sidebar panel's colour, which is what shows in their notches.
   render() {
-    return v_flex().size_full().pr(4).pb(4).bg(FOOT)
+    return v_flex().size_full().pr(4).pb(4)
       .child(v_flex().w_full().flex_1().min_h(0).bg(PANEL)
         .border_t(1).border_r(1).border_b(1).border_color(EDGE_LINE).rounded_tr(PANE.radius).rounded_br(PANE.radius)
         .child(this.sheet()));

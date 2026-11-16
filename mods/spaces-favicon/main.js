@@ -1151,7 +1151,7 @@ export default class Spaces extends View {
     // Narrowed to the rail's width, the sidebar is the rail alone.
     // A 4px band of the sidebar's own navy along the window's foot, under the panel as under the
     // conversation (the chat draws its half).
-    const view = h_flex().size_full().min_h(0).pb(4).bg(t.chrome).text_size(13)
+    const view = h_flex().size_full().min_h(0).pb(4).text_size(13)
       .child(this.rail(t, rows))
       .when(!narrow(), (el) => el.child(this.panel(t, rows)));
     if (JSON.stringify(this.tabServers) !== servedBefore) setShared(TAB_SERVERS, this.tabServers);
