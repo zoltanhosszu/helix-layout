@@ -223,7 +223,7 @@ function gauge(v) {
       .child(globalThis.window.paint_path(arcPath(deg), ink).absolute().top(0).left(0).size_full())
       .child(dot(0).bg(ink)).child(dot(deg).bg(ink)))
     .child(h_flex().absolute().top(0).left(0).size_full().items_center().justify_center()
-      .text_size(10).font_bold().text_color("#ffffff").child(v == null ? "–" : String(v)));
+      .text_size(12).font_bold().text_color("#ffffff").child(v == null ? "–" : String(v)));
 }
 const iconBox = () => h_flex().relative().size(ICON).flex_none().items_center().justify_center();
 // The agents with a logo of their own in ./icons (agent-<name>.svg), and the colour each is drawn in.
@@ -986,10 +986,8 @@ export default class Spaces extends View {
       const { machine, connected, rebuilt } = this.machineState(m);
       const kind = !m ? "laptop" : /mac-?mini/i.test(m) ? "mac-mini" : "server";
       const off = /connect/.test(machine?.state ?? "") ? t.working : t.dim;
-      const l = this.load[m ?? ""];
       const tip = [m ?? "This computer",
-        connected ? null : rebuilt ? "rebuilt" : (machine?.state ?? "asleep").replace(/_/g, " "),
-        l?.cpu != null ? `CPU ${l.cpu}%` : null, l?.ram != null ? `MEM ${l.ram}%` : null].filter(Boolean).join(" · ");
+        connected ? null : rebuilt ? "rebuilt" : (machine?.state ?? "asleep").replace(/_/g, " ")].filter(Boolean).join(" · ");
       // Unless it is the one picked (its tabs, with their own marks, are in the panel then), a
       // machine with an agent waiting on you or done wears that as a dot on its icon's top corner,
       // ringed in the rail's colour; the most urgent of its spaces' wins.
@@ -1091,20 +1089,20 @@ export default class Spaces extends View {
     if (l?.cpu == null && l?.ram == null) return null;
     // Nothing in a cell wraps; a cell that would not fit is left out instead, the least telling
     // first (temperature, then network, then memory), as measured across the foot's own width.
-    const value = (text) => div().text_size(10).font_bold().whitespace_nowrap().text_color("#ffffff").child(text);
+    const value = (text) => div().text_size(12).font_bold().whitespace_nowrap().text_color("#ffffff").child(text);
     const cell = (top, name) => v_flex().flex_1().min_w(0).px(4).gap(4).items_center().justify_center()
       .child(h_flex().h(30).items_center().justify_center().child(top))
-      .child(div().text_size(12).whitespace_nowrap().text_color(W50).child(name));
+      .child(div().text_size(14).whitespace_nowrap().text_color(W50).child(name));
     const iconOver = (name, text) => v_flex().gap(2).items_center()
       .child(svg(icon(name)).size(16).flex_none().text_color("#ffffff")).child(value(text));
     const mbps = (v) => (v == null ? "–" : v >= 100 ? String(Math.round(v)) : v.toFixed(1));
     const divider = () => div().w(1).flex_none().self_stretch().bg(W15);
     // Each with the width it needs to show whole, in the order they sit; `keep` ranks them.
     const cells = [
-      { name: "cpu", need: 56, keep: 0, el: () => cell(gauge(l.cpu), "CPU") },
-      { name: "temp", need: 56, keep: 3, el: () => cell(iconOver("thermometer", l.temp == null ? "–" : `${l.temp}º`), "Temp") },
-      { name: "memory", need: 64, keep: 1, el: () => cell(gauge(l.ram), "Memory") },
-      { name: "network", need: 76, keep: 2, el: () => cell(h_flex().gap(12).items_center()
+      { name: "cpu", need: 60, keep: 0, el: () => cell(gauge(l.cpu), "CPU") },
+      { name: "temp", need: 60, keep: 3, el: () => cell(iconOver("thermometer", l.temp == null ? "–" : `${l.temp}º`), "Temp") },
+      { name: "memory", need: 72, keep: 1, el: () => cell(gauge(l.ram), "Memory") },
+      { name: "network", need: 88, keep: 2, el: () => cell(h_flex().gap(12).items_center()
         .child(iconOver("arrow-up", mbps(l.up)))
         .child(iconOver("arrow-down", mbps(l.down))), "Network") },
     ];
