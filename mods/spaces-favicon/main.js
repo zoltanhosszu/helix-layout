@@ -182,7 +182,7 @@ const skin = () => ({ ...theme(), ...SIDE });
 // spaces beside a panel of tabs, white at three strengths for text, hover and selection, and the
 // design's own icons in ./icons — each one
 // colour, so each is drawn as a vector in that colour (an image of an SVG goes soft when scaled).
-const W05 = "#ffffff0d", W07 = "#ffffff12", W10 = "#ffffff1a", W15 = "#ffffff26", W25 = "#ffffff40", W50 = "#ffffff80";
+const W05 = "#ffffff0d", W07 = "#ffffff12", W10 = "#ffffff1a", W08 = "#ffffff14", W15 = "#ffffff26", W50 = "#ffffff80";
 const RAIL = 64;   // the rail: a 48px cell and 8px either side
 // The UI's "SF Pro" is the variable font, whose semibold draws as bold here; the Display family
 // has a real Semibold file, which is what the design's semibold names want.
@@ -784,7 +784,7 @@ export default class Spaces extends View {
         // A 48px cell like the rail's, around the 20px logo; its state a dot on the logo's corner.
         const s = STATUS[status];
         return h_flex().id(`space-tab-${c.id}`).relative().size(48).flex_none().items_center().justify_center()
-          .rounded(8).map((el) => (on ? el.bg(W25) : el.hover((st) => st.bg(W15))))
+          .rounded(8).map((el) => (on ? el.bg(W15) : el.hover((st) => st.bg(W08))))
           .tooltip(c.name)
           .on_mouse_down("right", () => openOverlay({ mod: "row-menu", kind: "popup", width: 220, height: 200,
             props: { target: { id: c.id, space: w.id }, branch: git?.branch ?? null } }))
@@ -803,7 +803,7 @@ export default class Spaces extends View {
         : git ? this.subtitle(git, t, this.prFor(term, tabWhere(w, c, ps), git), served) : null;
       return h_flex().id(`space-tab-${c.id}`).w_full().flex_none().px(PAD).gap(GAP)
         .items_center().rounded(ROW_RADIUS)
-        .map((el) => (on ? el.bg(W25) : el.hover((st) => st.bg(W15))))
+        .map((el) => (on ? el.bg(W15) : el.hover((st) => st.bg(W08))))
         // Herdr's tab items (Rename, New tab, Close) and, on a branch, Copy branch name (mods/row-menu).
         .on_mouse_down("right", () => openOverlay({ mod: "row-menu", kind: "popup", width: 220, height: 200,
           props: { target: { id: c.id, space: w.id }, branch: git?.branch ?? null } }))
@@ -1024,7 +1024,7 @@ export default class Spaces extends View {
    *  pointer. */
   cell(id, on, child) {
     return h_flex().id(id).relative().size(48).flex_none().items_center().justify_center().rounded(8)
-      .map((el) => (on ? el.bg(W25) : el.hover((st) => st.bg(W15))))
+      .map((el) => (on ? el.bg(W15) : el.hover((st) => st.bg(W08))))
       .child(child);
   }
 
@@ -1055,11 +1055,11 @@ export default class Spaces extends View {
     const rule = () => div().h(1).w_full().flex_none().bg(W15);
     const newSpace = compact()
       ? div().w_full().p(SECTION).flex().justify_center().child(h_flex().id("panel-new-space").size(48).items_center()
-        .justify_center().rounded(8).hover((st) => st.bg(W15)).tooltip("New space")
+        .justify_center().rounded(8).hover((st) => st.bg(W08)).tooltip("New space")
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .child(svg(icon("plus")).size(20).text_color("#ffffff")))
       : div().w_full().p(SECTION).child(h_flex().id("panel-new-space").w_full().px(PAD).py(8).gap(SECTION)
-      .items_center().rounded(ROW_RADIUS).hover((st) => st.bg(W15))
+      .items_center().rounded(ROW_RADIUS).hover((st) => st.bg(W08))
       .on_click(() => run("space.new", { machine: m ?? "" }))
       .child(svg(icon("plus")).size(20).flex_none().text_color("#ffffff"))
       .child(div().flex_1().min_w(0).h(24).text_size(16).text_color(W50).child("New")));
@@ -1136,14 +1136,14 @@ export default class Spaces extends View {
     // Its square is the icon's own, 16px with 4px corners, so the swap keeps the same shape.
     const fold = h_flex().id(`space-chevron-${w.id}`).size(16).flex_none().items_center().justify_center()
       // The whole title folds it, so the chevron is lit while the pointer is anywhere on the title.
-      .rounded(4).when(this.overTitle === w.id, (el) => el.bg(W15))
+      .rounded(4).when(this.overTitle === w.id, (el) => el.bg(W08))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => this.fold(w, folded, cx))
       .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(16).text_color(W50));
     // A new tab is the + at the title's end, over the rows' status column. A space shown alone has
     // no title; its + is in the bar above the sidebar (mods/chrome-plain).
     const plus = h_flex().id(`space-new-${w.id}`).size(ICON).flex_none().items_center().justify_center()
-      .rounded(6).hover((st) => st.bg(W15)).tooltip("New tab")
+      .rounded(6).hover((st) => st.bg(W08)).tooltip("New tab")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => this.newTab(w, cx))
       .child(glyphIcon("plus"));
@@ -1185,7 +1185,7 @@ export default class Spaces extends View {
       .child(plus);
     // Collapsed: the project's icon alone, which folds the space as its title does.
     const icon16 = h_flex().id(`space-${w.id}`).w(48).h(32).flex_none().items_center().justify_center().rounded(8)
-      .hover((st) => st.bg(W15)).tooltip(w.name)
+      .hover((st) => st.bg(W08)).tooltip(w.name)
       .on_mouse_down("right", () => this.menu(w))
       .on_hover((on, cx) => {
         if (on === (this.overTitle === w.id)) return;
