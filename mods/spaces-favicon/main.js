@@ -28,12 +28,16 @@ const compact = () => Boolean(shared(COLLAPSED));
 // back out past it, it opens again at whatever width the drag leaves it.
 const SNAP = 260, FOLDED_PX = 128;
 
-// Where a space is now: its first terminal's live folder, else where it was made.
+// Where a space is now: its first terminal's live folder, else where it was made. An agent's is
+// where its conversation says it works (the chat publishes it): its shell isn't asked again once
+// it runs an agent, so the folder it started in would otherwise stay its place for good.
 // `ps`: panes(), read once by the caller (each read copies every pane).
 function place(s, ps) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  const p = ps.find((p) => tabs.has(p.tab) && (LIVE[p.terminal] || p.cwd));
-  return (p && (LIVE[p.terminal] || p.cwd)) || s.folder;
+  const meta = shared("chat.meta") ?? {};
+  const now = (p) => meta[p.terminal]?.cwd || LIVE[p.terminal] || p.cwd;
+  const p = ps.find((p) => tabs.has(p.tab) && now(p));
+  return (p && now(p)) || s.folder;
 }
 // Where each shell is now, by terminal, as herdr-core sees its foreground process (see lookRunning).
 // A pane's own folder is where its terminal started when the shell doesn't report a cd (as on
