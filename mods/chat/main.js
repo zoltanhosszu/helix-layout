@@ -17,6 +17,7 @@ import { agentLine, agentLogo } from "./line.js";
 
 const STACK = "main", CHAT = "main-chat", TERM = "main-term";
 const MODE = "chat.mode";           // "chat" | "term": the half the person last asked for
+const FOCUS = "chat.focus";         // when the reply box was last asked for (⌘L, mods/work-header)
 const DRAFTS = "chat.drafts";       // what is typed and not sent, per agent, kept across restarts
 const SETTLE_MS = 1200;             // typing settles this long before a draft is written away
 const SERVER_MS = 60000;            // between asking a dev server whether it is still answering
@@ -353,7 +354,17 @@ export default class Chat extends View {
       }
     });
     cx.timer.every(MODE_MS, (cx) => this.watchMode(cx));
+    this.focusAsked = shared(FOCUS);
     cx.timer.every(CARET_MS, (cx) => {
+      // Asked for from anywhere: taken once the chat is the shown half (a tab with no agent shows
+      // its terminal instead, and keeps the keyboard there).
+      const ask = shared(FOCUS);
+      if (ask !== this.focusAsked && !this.asPane() && this.stackChild() === CHAT) {
+        this.focusAsked = ask;
+        this.held = true;
+        this.input.focus();
+        cx.notify();
+      }
       if (this.clickedAt != null) {
         // A chip clicked: the box put the caret at its edge, so it goes to the character clicked.
         const at = { start: this.clickedAt, end: this.clickedAt };
@@ -1279,7 +1290,8 @@ export default class Chat extends View {
     // caret. Nothing is painted over: the caret sits in the 2px left of the text.
     const typing = Boolean((this.last ?? "").trim());
     const offer = !typing && this.hint?.addr === this.showing ? this.hint.text : "";
-    const ghost = typing ? "" : offer;
+    // Without one, an empty box says what it is for.
+    const ghost = typing ? "" : offer || (this.last ? "" : "Ask anything...");
     const ask = this.currentAsk();
     const req = ask && !ask.choice ? this.request(ask) : {};
     const cut = clip(req.code ?? "", this.askOpen);

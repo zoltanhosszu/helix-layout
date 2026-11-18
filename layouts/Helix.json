@@ -5,7 +5,6 @@
     "version": "0.1.13"
   },
   "type": "row",
-  "preview": "layouts/Helix.svg",
   "children": [
     {
       "id": "sidebar",
@@ -20,8 +19,7 @@
           "size": {
             "px": 51
           },
-          "window_drag": true,
-          "children": []
+          "window_drag": true
         },
         {
           "id": "sidebar-lists",
@@ -36,8 +34,7 @@
               "size": {
                 "weight": 1
               },
-              "min": 90,
-              "children": []
+              "min": 90
             }
           ]
         }
@@ -63,8 +60,7 @@
           "size": {
             "px": 51
           },
-          "window_drag": true,
-          "children": []
+          "window_drag": true
         },
         {
           "id": "work-body",
@@ -73,7 +69,6 @@
             {
               "id": "main",
               "type": "stack",
-              "active": "main-chat",
               "children": [
                 {
                   "id": "main-chat",
@@ -81,8 +76,7 @@
                   "content": {
                     "mod": "chat"
                   },
-                  "background": "#00000000",
-                  "children": []
+                  "background": "#00000000"
                 },
                 {
                   "id": "main-term",
@@ -102,10 +96,18 @@
                       "gap": 8,
                       "lone": true
                     }
+                  }
+                },
+                {
+                  "id": "main-pr",
+                  "type": "block",
+                  "content": {
+                    "mod": "pr-panel"
                   },
-                  "children": []
+                  "background": "#00000000"
                 }
-              ]
+              ],
+              "active": "main-chat"
             },
             {
               "id": "panel",
@@ -120,16 +122,14 @@
                       "type": "block",
                       "content": {
                         "mod": "files"
-                      },
-                      "children": []
+                      }
                     },
                     {
                       "id": "changes",
                       "type": "block",
                       "content": {
                         "mod": "changes"
-                      },
-                      "children": []
+                      }
                     }
                   ],
                   "active": "files"
@@ -137,11 +137,11 @@
                 {
                   "id": "panel-foot",
                   "type": "block",
-                  "size": {
-                    "px": 4
-                  },
                   "content": {
                     "mod": "spacer"
+                  },
+                  "size": {
+                    "px": 4
                   }
                 }
               ],
@@ -151,11 +151,11 @@
               "min": 280,
               "max": 900,
               "hidden": true,
+              "background": "#00000000",
               "padding": [
                 0,
                 4
-              ],
-              "background": "#00000000"
+              ]
             }
           ],
           "padding": 0,
@@ -166,20 +166,21 @@
     }
   ],
   "background": "#0b0f1ce6",
+  "colors": {
+    "background": "#00000000",
+    "canvas": "#00000000"
+  },
   "terminal_padding": [
     14,
     12
   ],
+  "terminal_opacity": 0,
   "titlebar": "none",
   "traffic_lights": [
     20,
     19
   ],
+  "preview": "layouts/Helix.svg",
   "toast": "quiet-toast",
-  "window_blur": true,
-  "colors": {
-    "canvas": "#00000000",
-    "background": "#00000000"
-  },
-  "terminal_opacity": 0
+  "window_blur": true
 }

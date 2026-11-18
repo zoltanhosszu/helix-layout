@@ -993,9 +993,13 @@ export default class Spaces extends View {
       // ringed in the rail's colour; the most urgent of its spaces' wins.
       const here = (pick.machine ?? null) === m;
       const states = here ? [] : rows.filter((r) => (r.w.machine ?? null) === m).map((r) => this.spaceStatus(r.w));
-      const status = ["blocked", "done"].find((x) => states.includes(x));
-      const badge = status ? div().absolute().right(7).top(7).size(10).rounded(5).border_2().border_color(t.chrome)
-        .bg(STATUS[status][1]) : null;
+      // Short of either, one still working turns a small spinner there instead, on the same ring.
+      const status = ["blocked", "done", "working"].find((x) => states.includes(x));
+      const badge = status === "working"
+        ? h_flex().absolute().right(5).top(5).size(14).rounded(7).bg(t.chrome).items_center().justify_center()
+          .child(svg(icon("spinner")).size(10).text_color(STATUS.working[1]).spin(900))
+        : status ? div().absolute().right(7).top(7).size(10).rounded(5).border_2().border_color(t.chrome)
+          .bg(STATUS[status][1]) : null;
       return [this.cell(`machine-${m ?? "local"}`, here,
         // Picked, the icon is white at full strength (the -on copies drop the files' 50%).
         iconBox().child(glyphIcon(here ? `${kind}-on` : kind))

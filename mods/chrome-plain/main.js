@@ -68,7 +68,8 @@ export default class WorkspaceChrome extends View {
     };
     // Its right edge 16px in: centred over the panel when that is a rail's width.
     const fold = h_flex().id("sidebar-fold").size(32).flex_none().items_center().justify_center().rounded(8)
-      .text_color("#ffffff80").hover((st) => st.bg("#ffffff26").text_color("#ffffff"))
+      // The same white as the header's Files and Changes buttons (mods/work-header), and their hover.
+      .text_color("#ffffffb3").hover((st) => st.bg("#ffffff1a").text_color("#ffffff"))
       .tooltip(folded ? "Expand sidebar" : "Collapse sidebar")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(toggle)

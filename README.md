@@ -24,12 +24,15 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   and `code` in the reply box are drawn as chips, which turn back into text where the cursor or a
   click reaches them. Pasted images show as thumbnails in the message they went with. The logos
   are in `mods/chat/logos`.
-- `mods/work-header` — the window header: the tab's name, Files and Changes, its pull request
-  (the one Claude Code linked to the conversation, else the branch's), a dev server it started, and
-  the Chat | Terminal switch.
+- `mods/work-header` — the window header: the tab's name, a dev server it started, and the
+  Chat | Terminal | Pull request switch (the pull request is the one Claude Code linked to the
+  conversation, else the branch's; ⌘-click opens it on GitHub). Files and Changes are left out for
+  now.
+- `mods/pr-panel` — the Pull request half: its state, checks, description and conversation, and
+  the files it changes as a diff, read with `gh` on the agent's machine.
 - `mods/pane-chat` — the pane header (a clone of Herdr's `pane`), for the Terminal half's splits.
 - `mods/spaces-favicon` — the sidebar (a clone of Herdr's `spaces`): a rail of the machines (a dot
-  on one whose agents wait on you or are done), with search and Settings at its foot; beside it, a
+  on one whose agents wait on you or are done, a spinner while one works), with search and Settings at its foot; beside it, a
   panel with the picked machine's spaces, each under its name and project icon (the fold chevron
   takes the icon's place on hover) with a + for a new tab, and New for a new space under them. A
   tab shows its agent's logo, its branch (where the agent works, which can be a worktree its
@@ -39,7 +42,7 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   the width are left out. Collapsed (the button in the bar above, or dragging the sidebar under
   260px), the panel is a rail of icons: each space's, each tab's agent. Going back to a machine returns to its last tab, and closing
   a tab stays on its machine. A "done" read in the chat counts as seen. Its icons are in `icons/`.
-- `mods/row-menu` — the right-click menu of a tab's row: Herdr's tab items and Copy branch name.
+- `mods/row-menu` — the right-click menu of a tab's row: Rename, Close and Copy branch name.
 - `mods/quiet-toast` — keeps in-app banners off (sounds stay); the layout names it as its `toast`.
 - `mods/chrome-plain` — the sidebar's top (a clone of Herdr's `workspace-chrome`): the name of the
   machine or space the sidebar shows, on the panel's text edge, and the button that collapses it. It, the spaces list and the window
@@ -47,7 +50,7 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
 - `mods/spacer` — an empty block, for a margin on one side only (layout padding is per axis).
 - `mods/new-menu-installed` — Herdr's new menu (the + buttons), listing only installed agents.
 - `keys.json` — the key bindings, including `cmd-k` for the agent's suggested reply, and in this
-  layout `cmd-1`…`cmd-9` for the Nth tab the sidebar shows across the machine's spaces and
+  layout `cmd-l` for the reply box from anywhere, `cmd-1`…`cmd-9` for the Nth tab the sidebar shows across the machine's spaces and
   `cmd-alt-1`…`cmd-alt-9` for the Nth machine in the rail (holding ⌘, or ⌘⌥, in the reply box shows
   the numbers).
 - `programs.json` — runs Codex as plain `codex`: the `--no-daemon` Herdr adds is refused by current Codex.

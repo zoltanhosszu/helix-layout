@@ -1,6 +1,7 @@
 // The right-click menu of a tab's row in the sidebar (mods/spaces-favicon): Herdr's own tab items
-// (as its `menu` mod has them) and, for a tab on a git branch, Copy branch name. Opened as a popup
-// with props { target: { id, space }, branch }. ↑/↓ move, Enter runs, Esc closes.
+// (as its `menu` mod has them, less New tab: the + on the space's heading makes one) and, for a
+// tab on a git branch, Copy branch name. Opened as a popup with props { target: { id, space },
+// branch }. ↑/↓ move, Enter runs, Esc closes.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -11,7 +12,6 @@ function items(p) {
   const tg = p?.target ?? {};
   return [
     ["Rename", "square-pen", () => run("tab.rename", { id: tg.id })],
-    ["New tab", "plus", () => run("tab.new", { space: tg.space }), "tab.new"],
     ...(p?.branch ? [["Copy branch name", "git-branch", () => copy(p.branch)]] : []),
     ["Close", "x", () => run("tab.close", { id: tg.id }), "tab.close"],
   ];

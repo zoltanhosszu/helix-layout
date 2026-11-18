@@ -72,6 +72,7 @@
     "cmd-backspace": "send:\u0015"
   },
   "layout:Helix": {
+    "cmd-l": "work-header.focus_chat",
     "cmd-1": "spaces-favicon.tab-1",
     "cmd-2": "spaces-favicon.tab-2",
     "cmd-3": "spaces-favicon.tab-3",

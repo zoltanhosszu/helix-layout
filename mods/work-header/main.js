@@ -19,7 +19,7 @@ function find(node, id) {
   return null;
 }
 
-const STACK = "main", CHAT = "main-chat", TERM = "main-term";
+const STACK = "main", CHAT = "main-chat", TERM = "main-term", PULL = "main-pr";
 const MODE = "chat.mode";           // the half the person last asked for, shared with the chat mod
 const SERVERS = "chat.servers";     // folder → its dev server, published by the chat mod
 const RUNNING = "chat.running";     // terminals running an agent, published by the spaces list
@@ -40,6 +40,9 @@ const BAR = {
   selected: "#ffffff26", hover: "#ffffff1a", border: "#111729",
 };
 const skin = () => ({ ...theme(), ...BAR });
+// The picked half of Chat | Terminal | Pull request: the sidebar's picked row as it comes out on
+// screen (15% white over its panel), solid, since the control's darker well would dim a tint.
+const SEG_ON = "#3d4049";
 
 
 const machineOf = (address) => (address && address.includes("/") ? address.slice(0, address.indexOf("/")) : null);
@@ -48,15 +51,28 @@ export default class Header extends View {
   init(_props, cx) {
     this.prs = new Map();   // prKey(pane) -> { pr, at }: each place's pull request, as last asked
     cx.timer.every(2000, (cx) => cx.spawn((cx) => this.checkPr(cx)));
+    cx.timer.every(250, () => this.publishPr());
     cx.spawn((cx) => this.checkPr(cx));
     // "work-header.new_tab" (⌘T in keys.json): a terminal in a new tab of the shown space.
+    // "work-header.pull_request": the tab's pull request in the main area, when it has one.
+    // "work-header.focus_chat" (⌘L): the reply box, from anywhere. It goes through here because the
+    // header is always up, and a command only reaches a mod that is shown — the chat may not be.
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
         if (c === "new_tab") await this.newTab();
+        else if (c === "focus_chat") this.focusChat();
+        else if (c === "pull_request" && this.shownPr()) this.pick(PULL);
         cx.notify();
       }
     });
+  }
+
+  /** Shows the chat and asks it to take the keyboard (mods/chat watches "chat.focus"). */
+  focusChat() {
+    setShared("chat.mode", "chat");
+    setShared("chat.focus", Date.now());
+    run("layout.select", { stack: "main", child: "main-chat" });
   }
 
   /** A new terminal tab that starts in the space's main checkout — the repo's own folder, where
@@ -118,7 +134,7 @@ export default class Header extends View {
     const linked = (shared(META) ?? {})[p?.terminal ?? ""]?.pr?.url ?? "";
     const known = this.prs.get(key);
     if (known && Date.now() - known.at < PR_MS) return;
-    this.prs.set(key, { pr: known?.pr ?? null, at: Date.now() });
+    this.prs.set(key, { pr: known?.pr ?? null, at: Date.now(), asking: !known });
     let pr = null;
     try {
       const r = await exec("gh", ["pr", "view", ...(linked ? [linked] : []), "--json", "url,number,title,state,isDraft"],
@@ -135,6 +151,28 @@ export default class Header extends View {
     const was = this.prs.get(key)?.pr ?? null;
     this.prs.set(key, { pr, at: Date.now() });
     if (JSON.stringify(pr) !== JSON.stringify(was)) cx.notify();
+  }
+
+  /** The pull request on screen, for the panel that shows it (mods/pr-panel): where to ask about
+   *  it from, as well as which. Only written when it changes. */
+  publishPr() {
+    const pr = this.shownPr(), p = this.pane();
+    const next = pr ? { url: pr.url, number: pr.number, cwd: p?.cwd ?? null, on: machineOf(p?.terminal) } : null;
+    if (JSON.stringify(next) !== JSON.stringify(shared("header.pr") ?? null)) setShared("header.pr", next);
+    // The pull request half, on a tab that turns out to have none, gives way to the conversation
+    // (or, with no agent, the terminal); one still being asked about keeps it meanwhile.
+    if (this.stackChild() === PULL && !pr) {
+      const key = this.prKey(p), known = key ? this.prs.get(key) : null;
+      if (!key || (known && !known.asking)) this.pick(this.isAgent(p) ? CHAT : TERM);
+    }
+  }
+
+  togglePanel(id) {
+    const root = layout();
+    const panel = find(root, "panel"), body = find(root, "panel-body");
+    const on = Boolean(panel) && !panel.hidden && (body?.active ?? body?.children?.[0]?.id) === id;
+    if (on) run("layout.hide", { id: "panel" });
+    else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
   }
 
   openUrl(url) {
@@ -159,26 +197,30 @@ export default class Header extends View {
 
   pick(child) {
     if (this.stackChild() === child) return;
-    setShared(MODE, child === CHAT ? "chat" : "term");
+    setShared(MODE, child === CHAT ? "chat" : child === PULL ? "pr" : "term");
     run("layout.select", { stack: STACK, child });
     const p = this.pane();
     if (child === TERM && p) run("pane.focus", { pane: p.pane });
   }
 
-  segmented(t) {
-    const on = this.stackChild() === CHAT;
+  segmented(t, pr) {
+    const shown = this.stackChild();
     // At the sidebar's 16px, in the Display family's real Medium like the name beside it.
     const seg = (id, label, active, child) => div().id(id).px(12).h(30).flex().items_center().rounded(6)
       .text_size(16).font_family("SF Pro Display").font_medium()
-      .bg(active ? t.background : "#00000000").text_color(active ? t.foreground : t.dim)
-      .when(!active, (el) => el.hover((s) => s.text_color(t.foreground)))
-      .on_click(() => this.pick(child))
+      .bg(active ? SEG_ON : "#00000000").text_color(active ? "#ffffff" : "#ffffffb3")
+      .when(!active, (el) => el.hover((s) => s.bg("#ffffff14").text_color("#ffffff")))
+      // ⌘-click on the pull request opens it on GitHub instead.
+      .on_click((e) => (child === PULL && e?.modifiers?.platform ? this.openUrl(pr.url) : this.pick(child)))
       .child(label);
     // The same outline the chips beside it wear, around a 1px inset.
-    return h_flex().flex_none().p(1).gap(2).rounded(8).bg(t.raised)
+    // On a darker well than the bar, so the halves not picked read clearly against it.
+    return h_flex().flex_none().p(1).gap(2).rounded(8).bg("#0000004d")
       .border_1().border_color(t.input)
-      .child(seg("head-chat", "Chat", on, CHAT))
-      .child(seg("head-term", "Terminal", !on, TERM));
+      .child(seg("head-chat", "Chat", shown === CHAT, CHAT))
+      .child(seg("head-term", "Terminal", shown === TERM, TERM))
+      .when(Boolean(pr), (el) => el.child(seg("head-pr", "Pull request", shown === PULL, PULL)
+        .tooltip(`#${pr.number} ${pr.title ?? ""} (⌘-click to open on GitHub)`)));
   }
 
   /** A side panel's button: the icon alone, with its name on hover. One panel is shown at a time,
@@ -192,10 +234,7 @@ export default class Header extends View {
       .bg(on ? t.selected : "#00000000").text_color(on ? t.foreground : t.muted)
       .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip(label)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click(() => {
-        if (on) run("layout.hide", { id: "panel" });
-        else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
-      })
+      .on_click(() => this.togglePanel(id))
       .child(svg(icon).size(20));
   }
 
@@ -232,13 +271,9 @@ export default class Header extends View {
       // The agent's name, logo and status are in the footer, by the reply box; this keeps the
       // buttons on the right.
       .child(div().flex_1().min_w(0).truncate().text_size(16).text_color(t.foreground).child(name))
-      .child(this.panelButton(t, "files", "Files", "mods/files/file.svg"))
-      .child(this.panelButton(t, "changes", "Changes", "mods/changes/changes.svg"))
-      .when(Boolean(pr), (el) => el.child(this.chip(t, "head-pr", `#${pr.number}`,
-        pr.title || pr.url, () => this.openUrl(pr.url),
-        svg("mods/work-header/pr.svg").size(16).text_color("#ffffff"))))
+      // Files and Changes are left out for now (panelButton draws them).
       .when(Boolean(server), (el) => el.child(this.chip(t, "head-server", "Open server", server,
         () => this.openUrl(server))))
-      .when(this.isAgent(p), (el) => el.child(this.segmented(t)));
+      .when(this.isAgent(p), (el) => el.child(this.segmented(t, pr)));
   }
 }
