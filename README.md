@@ -20,8 +20,10 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   Code's Shift+Tab cycle, pressed all at once and checked once). An empty conversation shows the
   agent's logo with that line under it. The conversation is a white sheet with rounded corners on
   the window's navy. Commands run with `!` show as code, without their output. Typing `/`
-  offers Claude Code's commands and the agent machine's skills (`commands.js`). The logos are in
-  `mods/chat/logos`.
+  offers Claude Code's commands and the agent machine's skills (`commands.js`); a known `/skill`
+  and `code` in the reply box are drawn as chips, which turn back into text where the cursor or a
+  click reaches them. Pasted images show as thumbnails in the message they went with. The logos
+  are in `mods/chat/logos`.
 - `mods/work-header` — the window header: the tab's name, Files and Changes, its pull request
   (the one Claude Code linked to the conversation, else the branch's), a dev server it started, and
   the Chat | Terminal switch.

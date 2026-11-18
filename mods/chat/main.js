@@ -212,6 +212,7 @@ const NOT_A_HINT = [/^press up to edit/i, /^try "/i, /^ask /i, /^\/ for commands
 const RESTORES = 8;                 // how often to put the chat back before leaving the stack alone
 const POLL_MS = 1500;    // while the chat is the shown half
 const SWITCH_MS = 50;    // how soon a tab switch is noticed
+const CARET_MS = 40;     // how soon a chip the caret comes up against turns back into text
 const WARM_MS = 3000;    // between background reads of another waiting agent's question
 const IDLE_MS = 15000;   // while the terminal is
 const MODE_MS = 120;     // how often the shown half is checked (no redraw unless it acts): the app
@@ -266,6 +267,7 @@ export default class Chat extends View {
     // lose what someone was in the middle of writing.
     this.drafts = new Map(Object.entries(shared(DRAFTS) ?? {}));
     this.files = [];           // images pasted into this message, waiting to go with it
+    this.pasted = new Set();   // the names of those kept in data/chat, which a message can show
 
     this.asks = new Map();     // terminal -> { at, ask }: the question last read on its screen
     this.input = TextareaState.new({ placeholder: "", rows: 1 });
@@ -328,6 +330,13 @@ export default class Chat extends View {
       { keystroke: "escape", action: "chat:slash-shut", context: `${SLASH_KEYS} > Input` },
     ]);
     this.commands = new Commands();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("ls", [`${appHome()}/data/chat`]);
+        for (const n of (r.stdout ?? "").split("\n")) if (n.trim()) this.pasted.add(n.trim());
+        cx.notify();
+      } catch { /* none kept yet */ }
+    });
 
     // A key can drive the same switch, but a command only reaches a shown copy: "chat:toggle" while
     // the chat is up, "pane-chat:chat" (in the pane header) while the terminal is.
@@ -344,6 +353,18 @@ export default class Chat extends View {
       }
     });
     cx.timer.every(MODE_MS, (cx) => this.watchMode(cx));
+    cx.timer.every(CARET_MS, (cx) => {
+      if (this.clickedAt != null) {
+        // A chip clicked: the box put the caret at its edge, so it goes to the character clicked.
+        const at = { start: this.clickedAt, end: this.clickedAt };
+        this.clickedAt = null;
+        this.openChip(at);
+        try { this.input.set_selected_range(at); } catch { /* gone */ }
+        cx.notify();
+        return;
+      }
+      if (this.inputFocused && (this.openChip() || this.markCode() || this.markSlash())) cx.notify();
+    });
     // A tab switch is caught within a frame or so, not on the next poll.
     cx.timer.every(SWITCH_MS, (cx) => {
       if (this.tab() === this.polledTab) return;
@@ -610,34 +631,85 @@ export default class Chat extends View {
     this.input.focus();
   }
 
+  /** A chip is one block to the box: the caret jumps it and Backspace takes it whole. So the one
+   *  the caret comes up against — at either edge, or inside a selection — goes back to plain text,
+   *  to be edited a character at a time, and is drawn as a chip again once the caret leaves it. */
+  openChip(at = null) {
+    let content, sel;
+    try { content = this.input.content(); sel = at ?? this.input.selected_range(); } catch { return false; }
+    const tokens = content?.tokens ?? [];
+    const keep = tokens.filter((t) => !this.atCaret(t.range, sel));
+    if (keep.length === tokens.length) return false;
+    try {
+      this.input.set_value({ text: String(content.text ?? ""), tokens: keep });
+      this.input.set_selected_range(sel);
+    } catch { return false; }
+    return true;
+  }
+
+  atCaret(range, sel = this.input.selected_range()) {
+    return Boolean(range && sel) && sel.start <= range.end && sel.end >= range.start;
+  }
+
+  /** Where in a chip a press landed, as an offset in the text: `code` is drawn in a fixed-width
+   *  font without its backticks, inside 4px either side; a /command as it is, so it is reckoned by
+   *  its share of the width. */
+  chipOffset(span, e) {
+    const x = e?.local_position?.x, w = e?.bounds?.width;
+    const text = String(span?.token?.text ?? ""), r = span?.range;
+    if (x == null || !w || !r) return null;
+    if (text.startsWith("`")) {
+      const n = Math.max(0, text.length - 2);
+      const i = Math.round((x - 4) / Math.max(1, (w - 8) / Math.max(1, n)));
+      return r.start + 1 + Math.max(0, Math.min(n, i));
+    }
+    return r.start + Math.max(0, Math.min(text.length, Math.round((x / w) * text.length)));
+  }
+
   /** A known /command, anywhere a word starts, is drawn in blue, by the same means as `code`. */
   markSlash() {
     let content;
-    try { content = this.input.content(); } catch { return; }
+    try { content = this.input.content(); } catch { return false; }
     const text = String(content?.text ?? "");
     const taken = (content?.tokens ?? []).map((t) => t.range).filter(Boolean);
+    let sel = null;
+    try { sel = this.input.selected_range(); } catch { /* no caret */ }
     const known = new Set(this.commandsOf().map((c) => c.name));
     for (const m of text.matchAll(/(?<=^|\s)\/([\w.:-]+)(?=\s)/g)) {
       const range = { start: m.index, end: m.index + m[0].length };
       if (!known.has(m[1]) || taken.some((r) => r.start < range.end && range.start < r.end)) continue;
-      try { this.input.replace_range_with_token(range, { id: `slash-${range.start}`, text: m[0] }); } catch { /* not this build */ }
-      return;   // one at a time, as with code
+      if (sel && this.atCaret(range, sel)) continue;   // being typed or edited: text until left
+      return this.chip(range, { id: `slash-${range.start}`, text: m[0] }, sel);   // one at a time, as with code
     }
+    return false;
+  }
+
+  /** Draws a range as a chip, leaving the caret where it was rather than where the box puts it. */
+  chip(range, token, sel) {
+    try {
+      this.input.replace_range_with_token(range, token);
+      if (sel) this.input.set_selected_range(sel);
+    } catch { return false; }   // not this build
+    return true;
   }
 
   /** `code` in the box is drawn as a chip. The characters stay in the text — what is sent is what
    *  was typed — and the token only says how that range is drawn. */
   markCode() {
     let content;
-    try { content = this.input.content(); } catch { return; }
+    try { content = this.input.content(); } catch { return false; }
     const text = String(content?.text ?? "");
     const taken = (content?.tokens ?? []).map((t) => t.range).filter(Boolean);
+    let sel = null;
+    try { sel = this.input.selected_range(); } catch { /* no caret */ }
     for (const m of text.matchAll(/`[^`\n]+`/g)) {
       const range = { start: m.index, end: m.index + m[0].length };
       if (taken.some((r) => r.start < range.end && range.start < r.end)) continue;
-      try { this.input.replace_range_with_token(range, { id: `code-${range.start}`, text: m[0] }); } catch { /* not this build */ }
-      return;   // one at a time: every range after it moves once the box has taken this one
+      if (sel && this.atCaret(range, sel)) continue;   // being typed or edited: text until left
+      // One at a time: every range after it moves once the box has taken this one.
+      return this.chip(range, { id: `code-${range.start}`, text: m[0] }, sel);
     }
+    return false;
   }
 
   /** The clipboard's image, kept beside the message until it is sent (macOS: osascript). */
@@ -656,6 +728,7 @@ export default class Chat extends View {
       if (r.code !== 0) return;
     } catch { return; }   // no image on the clipboard, or no osascript here
     this.files = [...this.files, { name, src: `data/chat/${name}`, path: `${appHome()}/data/chat/${name}` }];
+    this.pasted.add(name);
     cx.notify();
   }
 
@@ -908,7 +981,7 @@ export default class Chat extends View {
     this.input.set_value("");
     this.last = this.prev = "";
     this.files = [];
-    this.sent = { id: `sent-${Date.now()}`, k: "user", text: typed, images: files.length,
+    this.sent = { id: `sent-${Date.now()}`, k: "user", text: typed.trim(), images: 0, pics: files.map((f) => f.name),
                   at: Date.now(), addr: a.terminal };
     this.follow = true;
     cx.notify();
@@ -1030,7 +1103,10 @@ export default class Chat extends View {
     // a window of the last few rows missed, leaving the message on screen twice. Looking only at
     // the newest also avoids matching the same words sent earlier in the conversation.
     const mine = [...log.rows].reverse().find((r) => r.k === "user");
-    if ((mine && mine.text.trim() === sent.text.trim()) || Date.now() - sent.at > 20000) this.sent = null;
+    // An image sent goes by its file name in the log, which also tells an image alone from the last.
+    const same = mine && mine.text.trim() === sent.text.trim()
+      && sent.pics.every((n) => mine.pics?.includes(n));
+    if (same || Date.now() - sent.at > 20000) this.sent = null;
   }
 
   /** A send that did not go: the message belongs back in the box, not lost. */
@@ -1129,9 +1205,16 @@ export default class Chat extends View {
 
   feed(t, log, a) {
     const mine = this.sent && this.sent.addr === a?.terminal ? [this.sent] : [];
+    // An image shows only where its file is kept here; one sent from elsewhere is counted instead.
+    const kept = (r) => {
+      if (r.k !== "user" || !r.pics?.length) return r;
+      const pics = r.pics.filter((n) => this.pasted.has(n));
+      return { ...r, pics: pics.map((n) => `data/chat/${n}`), images: (r.images ?? 0) + r.pics.length - pics.length };
+    };
+    const own = [...log.rows, ...mine].map(kept);
     const rows = a?.status === "working" || (a?.status == null && log.busy())
-      ? [...log.rows, ...mine, { k: "busy", id: "busy", word: BUSY_WORDS[log.rows.length % BUSY_WORDS.length] }]
-      : [...log.rows, ...mine];
+      ? [...own, { k: "busy", id: "busy", word: BUSY_WORDS[log.rows.length % BUSY_WORDS.length] }]
+      : own;
     // A little empty space at the end of the scroll, so the newest message doesn't sit right on
     // the reply box.
     // The reply box floats over the conversation's foot (render): the last row is room as tall as
@@ -1319,11 +1402,12 @@ export default class Chat extends View {
             .on_action("chat:slash-shut", (_e, cx) => { this.slashShut = this.last; cx.notify(); })
             .on_action("chat:ask-up", (_e, cx) => cx.spawn((cx) => this.step("up", cx)))
             .on_action("chat:ask-down", (_e, cx) => cx.spawn((cx) => this.step("down", cx)))
-            .child(Textarea.new(this.input).w_full().token((ctx) => String(ctx?.token?.id ?? "").startsWith("slash")
+            .child(Textarea.new(this.input).w_full().token((ctx) => (String(ctx?.token?.id ?? "").startsWith("slash")
               ? div().text_color(blue).child(String(ctx.token.text ?? ""))
               : div()
               .px(4).rounded(4).bg(t.hover).font_family(MONO).text_size(body() * 0.9).text_color(ink)
-              .child(String(ctx?.token?.text ?? "").replace(/`/g, ""))))
+              .child(String(ctx?.token?.text ?? "").replace(/`/g, "")))
+              .on_mouse_down("left", (e) => { this.clickedAt = this.chipOffset(ctx, e); })))
             .when(Boolean(ghost), (el) => el.child(div().absolute().left(2).right_0().top_0()
               .text_color(t.dim).truncate().child(ghost))))
           .when(Boolean(offer), (el) => el.child(use))

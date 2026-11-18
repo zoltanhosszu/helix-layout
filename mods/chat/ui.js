@@ -3,7 +3,7 @@
 // The feed is a virtual list, so every row's height has to be known up front. The guess leans
 // high: a tall guess leaves a little space under a message, a short one cuts it off.
 
-import { div, svg } from "gpui-kit";
+import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { settings } from "herdr";
 
@@ -285,10 +285,11 @@ export function rowHeight(row, width, open = false) {
   const key = `${row.k}|${row.id}|${width}|${open}`;
   const sig = `${row.text ?? row.calls?.length ?? ""}|${row.h ?? ""}`;
   const hit = measured.get(key);
-  if (hit && hit.sig === sig && hit.images === row.images) return hit.h;
+  const images = `${row.images ?? 0}|${row.pics?.length ?? 0}`;
+  if (hit && hit.sig === sig && hit.images === images) return hit.h;
   if (measured.size > 20000) measured.clear();
   const h = measure(row, width, open);
-  measured.set(key, { sig, images: row.images, h });
+  measured.set(key, { sig, images, h });
   return h;
 }
 
@@ -296,7 +297,8 @@ function measure(row, width, open) {
   switch (row.k) {
     // Mine sit in their own air: GAP above and GAP extra below doubles the space on both sides.
     case "user": return (rich(row.text) ? Math.ceil(richHeight(row.text, Math.floor(width * USER_W) - PAD_X)) + 6
-      : markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X)) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0);
+      : markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X)) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0)
+      + (row.pics?.length ? THUMB_H + (row.text ? 8 : 0) : 0) - (row.pics?.length && !row.text ? LH : 0);
     case "assistant": return markdownHeight(row.text, width - (row.indent ? ITEM : 0)) + GAP + 4;
     case "code": return codeBlockHeight(row, width - (row.indent ? ITEM : 0)) + GAP;
     case "tools": return CHIP + GAP + (open ? row.calls.length * CHIP * 0.8 + 8 : 0);
@@ -393,6 +395,9 @@ function richText(t, text) {
   return v_flex().w_full().text_size(BODY).children(richLines(text).map(line));
 }
 
+// The images that went with a message, at a size that shows what they are, in a row of their own.
+const THUMB_H = 120, THUMB_W = 160;
+
 // A message of the person's sits on a light grey (in the dark, the reply box's own fill).
 const BUBBLE = { light: "#eef0f3", dark: "#1c202b" };
 
@@ -401,8 +406,11 @@ function userBubble(t, row, width) {
     .max_w(Math.floor(width * USER_W))
     .px(PAD_X / 2).py(PAD_Y / 2).rounded(16)
     .bg(settings()?.dark ? BUBBLE.dark : BUBBLE.light).text_color(t.foreground)
-    .child(rich(row.text) ? richText(t, row.text)
-      : TextView.markdown(`md-${row.id}`, typedBreaks(row.text)).text_size(BODY).selectable(true))
+    .when(Boolean(row.text), (el) => el.child(rich(row.text) ? richText(t, row.text)
+      : TextView.markdown(`md-${row.id}`, typedBreaks(row.text)).text_size(BODY).selectable(true)))
+    .when(Boolean(row.pics?.length), (el) => el.child(h_flex().gap(6).when(Boolean(row.text), (r) => r.pt(8))
+      .children(row.pics.map((src) => div().w(THUMB_W).h(THUMB_H).flex_none().rounded(10).overflow_hidden()
+        .child(image(src).size_full())))))
     .when(Boolean(row.images), (el) => el.child(div().pt(4).text_size(SMALL).text_color(t.dim)
       .child(row.images === 1 ? "1 image" : `${row.images} images`)));
 }

@@ -441,6 +441,18 @@ export function userText(text) {
   return s.replace(/\n{3,}/g, "\n\n").trim();
 }
 
+// An image sent from the chat goes as its path on the agent's machine, after the words (or, in
+// older logs, as "[Image: source: …]"). The path is not what anybody typed, so it comes out of the
+// text — or the just-sent copy never matches and the message shows twice — and the image is kept
+// by its file name, which is the one the chat pasted it under in data/chat.
+const PASTED = /\s*(?:\[Image: source: )?\S*\/(paste-\d+\.(?:png|jpe?g|gif|webp))\]?(?=\s|$)/g;
+
+export function pastedImages(text) {
+  const pics = [];
+  const rest = String(text ?? "").replace(PASTED, (_m, name) => { pics.push(name); return ""; });
+  return { text: rest.trim(), pics };
+}
+
 const tail2 = (p) => String(p).split("/").filter(Boolean).slice(-2).join("/");
 
 // A reply is split at its fenced blocks, so every block is a row of its own. A row is the
@@ -651,8 +663,8 @@ export class Log {
       const c = e.message?.content;
       if (this.shell(e, typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => b.text ?? "").join("") : "")) return;
       if (typeof c === "string") {
-        const text = userText(c);
-        if (text) this.push({ id: e.uuid, k: "user", text, images: 0 });
+        const { text, pics } = pastedImages(userText(c));
+        if (text || pics.length) this.push({ id: e.uuid, k: "user", text, images: 0, pics });
         return;
       }
       if (!Array.isArray(c)) return;
@@ -662,8 +674,8 @@ export class Log {
         else if (b.type === "text") text += b.text ?? "";
         else if (b.type === "image") images++;
       }
-      const clean = userText(text);
-      if (clean || images) this.push({ id: e.uuid, k: "user", text: clean, images });
+      const { text: clean, pics } = pastedImages(userText(text));
+      if (clean || images || pics.length) this.push({ id: e.uuid, k: "user", text: clean, images, pics });
       return;
     }
     if (e.type !== "assistant") return;
