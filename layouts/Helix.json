@@ -99,6 +99,17 @@
                   }
                 },
                 {
+                  "id": "main-changes",
+                  "type": "block",
+                  "content": {
+                    "mod": "pr-panel",
+                    "props": {
+                      "changes": true
+                    }
+                  },
+                  "background": "#00000000"
+                },
+                {
                   "id": "main-pr",
                   "type": "block",
                   "content": {
@@ -108,54 +119,6 @@
                 }
               ],
               "active": "main-chat"
-            },
-            {
-              "id": "panel",
-              "type": "column",
-              "children": [
-                {
-                  "id": "panel-body",
-                  "type": "stack",
-                  "children": [
-                    {
-                      "id": "files",
-                      "type": "block",
-                      "content": {
-                        "mod": "files"
-                      }
-                    },
-                    {
-                      "id": "changes",
-                      "type": "block",
-                      "content": {
-                        "mod": "changes"
-                      }
-                    }
-                  ],
-                  "active": "files"
-                },
-                {
-                  "id": "panel-foot",
-                  "type": "block",
-                  "content": {
-                    "mod": "spacer"
-                  },
-                  "size": {
-                    "px": 4
-                  }
-                }
-              ],
-              "size": {
-                "px": 368
-              },
-              "min": 280,
-              "max": 900,
-              "hidden": true,
-              "background": "#00000000",
-              "padding": [
-                0,
-                4
-              ]
             }
           ],
           "padding": 0,

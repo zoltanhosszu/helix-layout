@@ -5,29 +5,22 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, keys, exec, notify, window as win } from "herdr";
+import { run, props, closeOverlay, theme, keys, notify } from "herdr";
 
 /** [label, icon, what it does] for each item. */
 function items(p) {
   const tg = p?.target ?? {};
   return [
     ["Rename", "square-pen", () => run("tab.rename", { id: tg.id })],
-    ...(p?.branch ? [["Copy branch name", "git-branch", () => copy(p.branch)]] : []),
+    ...(p?.branch ? [["Copy branch name", "git-branch", (cx) => copy(p.branch, cx)]] : []),
     ["Close", "x", () => run("tab.close", { id: tg.id }), "tab.close"],
   ];
 }
 
-/** Puts text on the clipboard, as the chat copies a code block (pbcopy, clip or xclip). */
-async function copy(text) {
-  const platform = win()?.platform ?? "macos";
-  const tool = platform === "macos" ? "pbcopy" : platform === "windows" ? "clip" : "xclip -selection clipboard";
-  try {
-    const r = await exec("sh", ["-c", `printf %s '${text.replace(/'/g, "'\\''")}' | ${tool}`]);
-    notify(r.code === 0 ? { title: "Copied", body: text, timeout: 1500 }
-      : { title: "Could not copy", body: (r.stderr ?? "").trim().slice(0, 80), level: "error" });
-  } catch (e) {
-    notify({ title: "Could not copy", body: String(e?.message ?? e).slice(0, 80), level: "error" });
-  }
+/** Puts text on the clipboard, as the chat copies a code block. */
+function copy(text, cx) {
+  cx.write_to_clipboard(text);
+  notify({ title: "Copied", body: text, timeout: 1500 });
 }
 
 // The key bound to a command, for the hint on the right.
@@ -47,7 +40,7 @@ export default class RowMenu extends View {
     const it = items(props())[i];
     if (!it) return;
     closeOverlay(props()?.overlay);
-    cx.spawn(async () => { await it[2](); });
+    it[2](cx);
   }
 
   render() {

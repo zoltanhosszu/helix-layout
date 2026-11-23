@@ -465,18 +465,6 @@ export default class Chat extends View {
     return stack ? (stack.active ?? stack.children[0]?.id) : null;
   }
 
-  /** Whether the side panel (Files, Changes, GitHub) is on screen. */
-  panelShown() {
-    let panel = null;
-    const walk = (n) => {
-      if (!n || typeof n !== "object") return;
-      if (n.id === "panel") panel = n;
-      for (const c of n.children ?? []) walk(c);
-    };
-    walk(layout());
-    return Boolean(panel && !panel.hidden);
-  }
-
   /** This copy is a pane of its own (`pane.split {mod: "chat"}`) rather than the stack's half. */
   asPane() { return Boolean(props()?.pane); }
 
@@ -513,11 +501,6 @@ export default class Chat extends View {
         return;
       }
       if (!this.held) { this.held = true; this.input.focus(); }
-      // Showing or hiding a side panel moves the keyboard off the box, and nothing would put it
-      // back until the half was toggled.
-      const panel = this.panelShown();
-      if (this.panelWas !== undefined && this.panelWas !== panel) this.input.focus();
-      this.panelWas = panel;
       return;
     }
     this.held = false;
@@ -1095,15 +1078,6 @@ export default class Chat extends View {
     if (next !== this.server) { this.server = next; cx.notify(); }
   }
 
-  /** Opens a link in the browser here, whichever machine the agent is on. */
-  openUrl(url) {
-    const platform = win()?.platform ?? "macos";
-    const argv = platform === "macos" ? ["open", [url]]
-      : platform === "windows" ? ["cmd", ["/c", "start", "", url]]
-        : ["xdg-open", [url]];
-    exec(argv[0], argv[1]).catch(() => {});
-  }
-
   /** The message shown the moment it was sent stands in for the log's own row. It goes as soon
    *  as that row arrives — or after a minute, if the agent never wrote it down. */
   settle(log) {
@@ -1148,18 +1122,8 @@ export default class Chat extends View {
   }
 
   toClipboard(text, cx) {
-    cx.spawn(async () => {
-      const platform = win()?.platform ?? "macos";
-      const tool = platform === "macos" ? "pbcopy" : platform === "windows" ? "clip" : "xclip -selection clipboard";
-      try {
-        const r = await exec("sh", ["-c", `printf %s '${text.replace(/'/g, "'\\''")}' | ${tool}`]);
-        notify(r.code === 0
-          ? { title: "Copied", body: text.split("\n")[0].slice(0, 60), timeout: 1500 }
-          : { title: "Could not copy", body: (r.stderr ?? "").trim().slice(0, 80), level: "error" });
-      } catch (e) {
-        notify({ title: "Could not copy", body: String(e?.message ?? e).slice(0, 80), level: "error" });
-      }
-    });
+    cx.write_to_clipboard(text);
+    notify({ title: "Copied", body: text.split("\n")[0].slice(0, 60), timeout: 1500 });
   }
 
   toggle(key, cx) {

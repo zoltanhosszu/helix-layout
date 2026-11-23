@@ -73,6 +73,7 @@
   },
   "layout:Helix": {
     "cmd-l": "work-header.focus_chat",
+    "cmd-p": "mod.open:go-to",
     "cmd-1": "spaces-favicon.tab-1",
     "cmd-2": "spaces-favicon.tab-2",
     "cmd-3": "spaces-favicon.tab-3",

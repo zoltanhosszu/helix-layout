@@ -303,6 +303,9 @@ if t != s:
 `;
 // Bumped when what a copy holds changes, so icons copied the old way are copied again.
 const ICON_STORE = "favicons.dark2";
+// Each space's favicon (space id -> its path under the home), for the other mods that list spaces
+// (mods/go-to): this mod's localStorage is its own. Written only when it changes.
+const SHARED_ICONS = "space.icons";
 // A short, steady name for a folder, so the copy can be found again without keeping a map of paths.
 function stamp(key) {
   let h = 5381;
@@ -363,6 +366,8 @@ export default class Spaces extends View {
         break;
       }
     });
+    cx.timer.every(1000, () => this.publishIcons());
+    this.publishIcons();
     // `git status` walks the whole tree, on another machine a process there:
     // only when its answer could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
@@ -1281,6 +1286,15 @@ export default class Spaces extends View {
       localStorage.setItem(ICON_STORE, JSON.stringify(this.icons));
       cx.notify();
     }
+  }
+
+  publishIcons() {
+    const ps = panes(), out = {};
+    for (const s of spaces()) {
+      const f = this.icons[`${s.machine ?? ""}|${place(s, ps)}`];
+      if (f) out[s.id] = f;
+    }
+    if (JSON.stringify(out) !== JSON.stringify(shared(SHARED_ICONS) ?? {})) setShared(SHARED_ICONS, out);
   }
 
   /** A space's icon at a size: its favicon, or its initial on its colour, rounded 4px. */
