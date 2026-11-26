@@ -253,9 +253,13 @@ def convert(e, uid):
         if k in ("task_complete", "turn_aborted"):
             return dump({"type": "system", "subtype": "turn_duration"})
         if k == "token_count":
-            last = (p.get("info") or {}).get("last_token_usage") or {}
+            info = p.get("info") or {}
+            last = info.get("last_token_usage") or {}
             if isinstance(last.get("total_tokens"), int):
                 meta["used"] = last["total_tokens"]
+            # Codex says how big its window is, which Claude Code's log never does.
+            if isinstance(info.get("model_context_window"), int):
+                meta["limit"] = info["model_context_window"]
         return None
     if t != "response_item":
         return None

@@ -16,7 +16,10 @@ A Herdr layout: every agent tab is a chat you read and reply in, with the termin
   Enter, or (for a question) a typed reply. Under the reply box, the agent's logo and name, and its
   model with its effort and its permission mode, read from the session log; those two open
   `mods/footer-pick`, which switches them in the agent itself (`/model` and `/effort`, or Claude
-  Code's Shift+Tab cycle, pressed all at once and checked once). An empty conversation shows the
+  Code's Shift+Tab cycle, pressed all at once and checked once). At the line's end, a small pie of
+  the context window spent (`mods/chat/pie`) opens the tokens used and left when clicked; Codex
+  says how big its window is, Claude Code's is taken from the most the conversation has held. An
+  empty conversation shows the
   agent's logo with that line under it. The conversation is a white sheet with rounded corners on
   the window's navy. Commands run with `!` show as code, without their output. Typing `/`
   offers Claude Code's commands and the agent machine's skills (`commands.js`); a known `/skill`

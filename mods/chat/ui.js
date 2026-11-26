@@ -253,8 +253,9 @@ const fence = (row) => "```" + (row.lang ?? "") + "\n" + (row.text ?? "") + "\n`
 
 const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
-/** How wide each column of a table draws. Measured: columns size to their content, not to even
- *  shares — each gets its longest word, then the rest is shared out by how much more it wants. */
+/** How wide each column of a table draws. Measured: a table that fits sizes its columns to their
+ *  content; one that has to wrap shares the width evenly, except that no column is narrower than
+ *  its longest word (the others share what is left). */
 function tableColumns(rows, width) {
   const cols = Math.max(1, ...rows.map((r) => r.length));
   const PAD = 8;
@@ -267,9 +268,16 @@ function tableColumns(rows, width) {
   const room = Math.max(cols * 24, width - cols * PAD);
   const want = most.reduce((a, b) => a + b, 0);
   if (want <= room) return most.map((w) => w + 1);
-  const floor = least.reduce((a, b) => a + b, 0);
-  const extra = most.reduce((a, w, k) => a + (w - least[k]), 0) || 1;
-  return most.map((w, k) => Math.max(24, least[k] + Math.max(0, room - floor) * (w - least[k]) / extra));
+  // Shared out, a cell's padding is already in what textWidth adds to each word.
+  const out = Array(cols).fill(0), fixed = new Set();
+  for (;;) {
+    const left = width - [...fixed].reduce((a, k) => a + out[k], 0);
+    const share = left / Math.max(1, cols - fixed.size);
+    const wide = least.findIndex((w, k) => !fixed.has(k) && w > share);
+    if (wide < 0) return out.map((w, k) => (fixed.has(k) ? w : Math.max(24, share)));
+    out[wide] = least[wide];
+    fixed.add(wide);
+  }
 }
 
 /** "| a | b |" → ["a", "b"] */
@@ -296,8 +304,7 @@ export function rowHeight(row, width, open = false) {
 function measure(row, width, open) {
   switch (row.k) {
     // Mine sit in their own air: GAP above and GAP extra below doubles the space on both sides.
-    case "user": return (rich(row.text) ? Math.ceil(richHeight(row.text, Math.floor(width * USER_W) - PAD_X)) + 6
-      : markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X)) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0)
+    case "user": return markdownHeight(typedBreaks(row.text), Math.floor(width * USER_W) - PAD_X) + PAD_Y + GAP * 3 + (row.images ? SMALL * 1.5 : 0)
       + (row.pics?.length ? THUMB_H + (row.text ? 8 : 0) : 0) - (row.pics?.length && !row.text ? LH : 0);
     case "assistant": return markdownHeight(row.text, width - (row.indent ? ITEM : 0)) + GAP + 4;
     case "code": return codeBlockHeight(row, width - (row.indent ? ITEM : 0)) + GAP;
@@ -343,58 +350,6 @@ export function typedBreaks(text) {
   }).join("\n");
 }
 
-// A message of the person's with `code` or a /command in it is drawn here rather than by the
-// markdown renderer, so those look as they did in the reply box: `code` a monospace chip in orange,
-// a /command in blue. Its lines are as typed (markdown's lists and the like are not drawn), each
-// word an item that wraps on its own, and a fenced block in it monospace. Others stay markdown.
-const TOKEN = /(`[^`\n]+`|(?<=^|\s)\/[\w.:-]+(?=\s|$))/;
-const INK = { light: "#c2410c", dark: "#fb923c" }, BLUE = { light: "#2563eb", dark: "#60a5fa" };
-const rich = (text) => TOKEN.test(String(text ?? ""));
-const nbsp = (s) => s.replace(/ /g, "\u00a0");
-
-/** The lines of a rich message: { kind: "text" | "code" | "blank", line }, fence markers dropped. */
-function richLines(text) {
-  const out = [];
-  let fenced = false;
-  for (const line of String(text ?? "").replace(/\n+$/, "").split("\n")) {
-    if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue; }
-    out.push({ kind: fenced ? "code" : line.trim() ? "text" : "blank", line });
-  }
-  return out;
-}
-
-function richHeight(text, width) {
-  return richLines(text).reduce((h, l) => h + (l.kind === "code"
-    ? codeLines(l.line.replace(/\t/g, "  "), width, CODE_FS * MONO_CH) * CODE_LH
-    : l.kind === "blank" ? LH : wrapped(l.line, width, BODY) * LH), 0);
-}
-
-function richText(t, text) {
-  const dark = settings()?.dark;
-  const line = (l) => {
-    if (l.kind === "blank") return div().h(LH);
-    if (l.kind === "code") {
-      return div().w_full().font_family("Menlo").text_size(CODE_FS).line_height(`${CODE_LH}px`)
-        .child(l.line.replace(/\t/g, "  ").replace(/^ +/, (m) => "\u00a0".repeat(m.length)) || "\u00a0");
-    }
-    // Words, each with the space after it, so the line breaks between them as text would.
-    const parts = l.line.split(TOKEN).filter((p) => p !== "");
-    const items = [];
-    for (const p of parts) {
-      if (p.startsWith("`") && p.endsWith("`") && p.length > 1) {
-        items.push(div().flex_none().px(4).rounded(4).bg(t.hover).font_family("Menlo").text_size(BODY * 0.9)
-          .text_color(dark ? INK.dark : INK.light).child(p.replace(/`/g, "")));
-      } else if (/^\/[\w.:-]+$/.test(p)) {
-        items.push(div().flex_none().text_color(dark ? BLUE.dark : BLUE.light).child(p));
-      } else {
-        for (const w of p.match(/\s*\S+\s*|\s+/g) ?? []) items.push(div().flex_none().child(nbsp(w)));
-      }
-    }
-    return h_flex().w_full().flex_wrap().items_center().line_height(`${LH}px`).children(items);
-  };
-  return v_flex().w_full().text_size(BODY).children(richLines(text).map(line));
-}
-
 // The images that went with a message, at a size that shows what they are, in a row of their own.
 const THUMB_H = 120, THUMB_W = 160;
 
@@ -406,8 +361,7 @@ function userBubble(t, row, width) {
     .max_w(Math.floor(width * USER_W))
     .px(PAD_X / 2).py(PAD_Y / 2).rounded(16)
     .bg(settings()?.dark ? BUBBLE.dark : BUBBLE.light).text_color(t.foreground)
-    .when(Boolean(row.text), (el) => el.child(rich(row.text) ? richText(t, row.text)
-      : TextView.markdown(`md-${row.id}`, typedBreaks(row.text)).text_size(BODY).selectable(true)))
+    .when(Boolean(row.text), (el) => el.child(TextView.markdown(`md-${row.id}`, typedBreaks(row.text)).text_size(BODY).selectable(true)))
     .when(Boolean(row.pics?.length), (el) => el.child(h_flex().gap(6).when(Boolean(row.text), (r) => r.pt(8))
       .children(row.pics.map((src) => div().w(THUMB_W).h(THUMB_H).flex_none().rounded(10).overflow_hidden()
         .child(image(src).size_full())))))

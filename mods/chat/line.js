@@ -4,7 +4,7 @@
 // either goes into the other too.
 
 import { div, svg, image } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { v_flex, h_flex, Popover } from "gpui-base";
 import { shared, openOverlay } from "herdr";
 
 const META = "chat.meta";          // terminal → { model, effort, mode }, from the chat mod
@@ -19,7 +19,11 @@ const CALLED = {
 // The logo for one, from the app's icons, when the program brings none of its own.
 const ICON_FOR = { "claude-code": "claude", claude: "claude", codex: "codex", amp: "amp", cursor: "cursor",
   "cursor-agent": "cursor", pi: "pi", opencode: "opencode" };
-const EFFORT_ROWS = 5;   // low … max, as footer-pick lists them
+const EFFORT_ROWS = 5;
+// Claude Code runs in one of two context windows and its log names neither, so the biggest the
+// conversation has ever been says which: past the small one, it is in the large one.
+const SMALL = 200000, LARGE = 1000000;
+const short = (n) => (n >= 1000000 ? `${(n / 1000000).toFixed(n % 1000000 ? 1 : 0)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));   // low … max, as footer-pick lists them
 const titled = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
 
 /** "claude-opus-5" → "Opus 5"; "claude-sonnet-4-5-20250929" → "Sonnet 4.5". */
@@ -91,8 +95,39 @@ export function agentLine(t, p, hover) {
     model && { text: model, pick: "model", current: modelName(meta.model), effort: meta.effort },
     mode && { text: mode, pick: "mode", current: meta.mode },
   ].filter(Boolean);
-  if (!parts.length) return null;
+  const pie = usage(t, p, meta, hover);
+  if (!parts.length && !pie) return null;
   const row = h_flex().gap(4).items_center().text_color(t.foreground);
   for (const part of parts) row.child(switchable && part.pick ? picker(t, part, p, hover) : div().px(8).text_size(14).child(part.text));
-  return row;
+  return pie ? row.child(pie) : row;
+}
+
+/** How much of the context window is spent, as a small pie (a slice per twentieth, from
+ *  mods/chat/pie) that opens the numbers when clicked. Null before the first answer. */
+function usage(t, p, meta, hover) {
+  const used = Number(meta.used) || 0;
+  if (!used) return null;
+  const limit = Number(meta.limit) || (Math.max(Number(meta.peak) || 0, used) > SMALL ? LARGE : SMALL);
+  const part = Math.max(0, Math.min(1, used / limit));
+  const tint = part >= 0.9 ? t.blocked : part >= 0.7 ? t.working : t.muted;
+  const pct = Math.round(part * 100);
+  const trigger = div().id("usage-pie").size(28).flex().items_center().justify_center().rounded(6)
+    .cursor_pointer().hover((st) => st.bg(hover))
+    .child(div().relative().size(16)
+      .child(div().absolute().inset_0().rounded(8).border_1().border_color(`${tint}80`))
+      .child(svg(`mods/chat/pie/${Math.round(part * 20) * 5}.svg`).absolute().inset_0().size(16).text_color(tint)));
+  const row = (label, value) => h_flex().w_full().gap(16).justify_between()
+    .child(div().text_color(t.muted).child(label))
+    .child(div().font_medium().text_color(t.foreground).child(value));
+  const card = v_flex().w(220).p(12).gap(6).rounded(10).border_1().border_color(t.border)
+    .bg(t.popover).shadow_lg().text_size(13)
+    .child(div().text_size(11.5).font_semibold().text_color(t.dim).child("CONTEXT WINDOW"))
+    .child(h_flex().items_baseline().gap(6)
+      .child(div().text_size(20).font_semibold().text_color(tint === t.muted ? t.foreground : tint).child(`${pct}%`))
+      .child(div().text_color(t.muted).child("used")))
+    .child(div().w_full().h(6).rounded(3).bg(`${t.dim}33`)
+      .child(div().h_full().w(Math.max(2, Math.round(196 * part))).rounded(3).bg(tint)))
+    .child(row("Used", `${short(used)} tokens`))
+    .child(row("Left", `${short(Math.max(0, limit - used))} tokens`));
+  return Popover.new(`usage-${p?.terminal ?? ""}`).anchor("bottom_right").trigger(trigger).content(card);
 }
