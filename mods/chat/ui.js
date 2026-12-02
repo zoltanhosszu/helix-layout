@@ -361,6 +361,7 @@ function userBubble(t, row, width) {
     .max_w(Math.floor(width * USER_W))
     .px(PAD_X / 2).py(PAD_Y / 2).rounded(16)
     .bg(settings()?.dark ? BUBBLE.dark : BUBBLE.light).text_color(t.foreground)
+    .when(Boolean(row.queued), (el) => el.opacity(0.55))
     .when(Boolean(row.text), (el) => el.child(TextView.markdown(`md-${row.id}`, typedBreaks(row.text)).text_size(BODY).selectable(true)))
     .when(Boolean(row.pics?.length), (el) => el.child(h_flex().gap(6).when(Boolean(row.text), (r) => r.pt(8))
       .children(row.pics.map((src) => div().w(THUMB_W).h(THUMB_H).flex_none().rounded(10).overflow_hidden()

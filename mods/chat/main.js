@@ -10,7 +10,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { panes, focused, theme, run, layout, hc, exec, home, appHome, settings, props, shared, setShared, nextCommand, notify, window as win } from "herdr";
-import { Log, findServer, machineOf } from "./log.js";
+import { Log, findServer, machineOf, useTimer, hcWithin } from "./log.js";
 import { Commands } from "./commands.js";
 import { column, rowHeight, rowView, scale, body, box, SCREEN } from "./ui.js";
 import { agentLine, agentLogo } from "./line.js";
@@ -23,6 +23,7 @@ const SETTLE_MS = 1200;             // typing settles this long before a draft i
 const SERVER_MS = 60000;            // between asking a dev server whether it is still answering
 const SERVERS = "chat.servers";     // folder → its dev server, kept once seen and while it answers
 const META = "chat.meta";           // terminal → what the footer says: model, mode, tokens spent
+const STUCK_MS = 20000;             // a poll still running after this is given up on
 const PR_MS = 60000;                // between asking GitHub about the branch's pull request
 const PR_TINT = { OPEN: "working", MERGED: "accent", CLOSED: "blocked", DRAFT: "dim" };
 const HINT_MS = 2500;               // how often the agent's own prompt line is read
@@ -353,6 +354,7 @@ export default class Chat extends View {
         cx.notify();
       }
     });
+    useTimer(cx);
     cx.timer.every(MODE_MS, (cx) => this.watchMode(cx));
     this.focusAsked = shared(FOCUS);
     cx.timer.every(CARET_MS, (cx) => {
@@ -434,7 +436,7 @@ export default class Chat extends View {
       this.fg.set(p.terminal, { at: now, kind: seen?.kind ?? null });
       let kind = null;
       try {
-        const r = await hc(["get", p.terminal, "--json"]);
+        const r = await hcWithin(["get", p.terminal, "--json"]);
         const fg = JSON.parse(r.stdout || "{}").foreground ?? {};
         const argv0 = String((fg.argv ?? [])[0] ?? "").split("/").pop();
         // The npm codex is node running its script: "node …/codex/bin/codex.js".
@@ -510,13 +512,17 @@ export default class Chat extends View {
   }
 
   async poll(cx) {
-    if (this.busy) return;
+    // One poll at a time; but a call that never answers must not stop every poll after it, so one
+    // this old is left behind, and the step it hung in is noted ("chat.stuck") for finding out why.
+    if (this.busy && Date.now() - this.busyAt < STUCK_MS) return;
+    if (this.busy) setShared("chat.stuck", { step: this.step, terminal: this.showing, at: new Date().toISOString() });
     // A tab just switched to, or one whose agent is not known yet (a new tab still starting it),
     // is looked at now and then often: the terminal it shows meanwhile is only standing in.
     const tab = this.tab();
     if (tab !== this.polledTab) { this.polledTab = tab; this.lastPoll = 0; }
     if (Date.now() - this.lastPoll < (this.shown() || !this.agent() ? POLL_MS : IDLE_MS)) return;
     this.busy = true;
+    const mine = this.busyAt = Date.now();
     this.lastPoll = Date.now();
     try {
       // The probe comes first: a terminal running a claude that reports no status is only known
@@ -525,25 +531,30 @@ export default class Chat extends View {
       // An agent already known is shown, and its screen read, alongside the probe rather than
       // after it: that read is what brings up a question it is waiting on.
       if (before) this.showAgent(before, cx);
+      this.step = "hint";
       const early = before && this.shown() ? this.readHint(before) : null;
+      this.step = "probe";
       await this.probe();
       const a = this.agent();
       if ((a?.terminal ?? null) !== (before?.terminal ?? null)) cx.notify();
+      this.step = "hint";
       if (early && await early) cx.notify();
       if (!a) return;
       this.showAgent(a, cx);
       if (this.shown() && await this.readHint(a)) cx.notify();
       const log = this.log(a);
+      this.step = "pull";
       const changed = await log.pull();
       this.settle(log);
       this.publishMeta(a, log);
+      this.step = "server";
       await this.checkServer(findServer(log.rows), a, cx);
       if (changed) {
         if (this.follow) this.toNewest(log);
         cx.notify();
       }
     } finally {
-      this.busy = false;
+      if (this.busyAt === mine) this.busy = false;
     }
   }
 
@@ -736,7 +747,7 @@ export default class Chat extends View {
     let text = "";
     let ask = null;
     try {
-      const r = await hc(["read", a.terminal, "--json"]);
+      const r = await hcWithin(["read", a.terminal, "--json"]);
       const lines = String(JSON.parse(r.stdout || "{}").text ?? "").split("\n");
       // Questions and the mode line are read the way Claude Code draws them; Codex draws its own.
       const claude = this.kindOf(a) === "claude";
@@ -786,7 +797,7 @@ export default class Chat extends View {
         && this.kindOf(p) === "claude" && Date.now() - (this.asks.get(p.terminal)?.at ?? 0) > WARM_MS);
       for (const p of due) {
         try {
-          const r = await hc(["read", p.terminal, "--json"]);
+          const r = await hcWithin(["read", p.terminal, "--json"]);
           const lines = String(JSON.parse(r.stdout || "{}").text ?? "").split("\n");
           this.asks.set(p.terminal, { at: Date.now(), ask: readAsk(lines, true) });
         } catch { /* away: try again next time */ }
@@ -1091,7 +1102,9 @@ export default class Chat extends View {
     // An image sent goes by its file name in the log, which also tells an image alone from the last.
     const same = mine && mine.text.trim() === sent.text.trim()
       && sent.pics.every((n) => mine.pics?.includes(n));
-    if (same || Date.now() - sent.at > 20000) this.sent = null;
+    // Sent while the agent works, it waits in the queue, which shows it from then on.
+    const waiting = !sent.pics.length && log.pending().some((s) => s.trim() === sent.text.trim());
+    if (same || waiting || Date.now() - sent.at > 20000) this.sent = null;
   }
 
   /** A send that did not go: the message belongs back in the box, not lost. */
@@ -1188,7 +1201,9 @@ export default class Chat extends View {
     };
     const own = [...log.rows, ...mine].map(kept);
     const rows = a?.status === "working" || (a?.status == null && log.busy())
-      ? [...own, { k: "busy", id: "busy", word: BUSY_WORDS[log.rows.length % BUSY_WORDS.length] }]
+      ? [...own, { k: "busy", id: "busy", word: BUSY_WORDS[log.rows.length % BUSY_WORDS.length] },
+        // Typed while it works, and waiting for it: after what it is doing, dimmed until it goes in.
+        ...log.pending().map((text, i) => ({ id: `queued-${i}`, k: "user", text, images: 0, pics: [], queued: true }))]
       : own;
     // A little empty space at the end of the scroll, so the newest message doesn't sit right on
     // the reply box.

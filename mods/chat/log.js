@@ -18,6 +18,17 @@
 
 import { exec, hc } from "herdr";
 
+// `hc` has no time limit, and reading a terminal on another machine has been seen to never answer:
+// a poll waiting on it never got as far as the conversation. Reads go through `hcWithin`, which
+// gives up after a while; it needs a view's timer, which the chat hands over when it starts.
+const HC_MS = 8000;
+let after = null;
+export function useTimer(cx) { after = (ms, fn) => cx.timer.after(ms, fn); }
+export function hcWithin(args, ms = HC_MS) {
+  if (!after) return hc(args);
+  return Promise.race([hc(args), new Promise((_, no) => after(ms, () => no(new Error(`hc ${args[0]}: no answer`))))]);
+}
+
 const WANT = 400;           // messages the first read brings back: a long conversation, not a glimpse
 // How often to look again for a newer log: a /clear starts one, and the conversation shown has to
 // follow it about as fast as the terminal empties. Only the shown agent's log is pulled, and the
@@ -74,6 +85,26 @@ def slim(e):
         c = out
     return json.dumps({"type": e.get("type"), "uuid": e.get("uuid"),
                        "message": {"role": m.get("role"), "content": c}}, separators=(",", ":"))
+
+# A message typed while the agent works waits in Claude Code's queue, which the log follows: it goes
+# in ("enqueue"), then out, either as a message of its own ("dequeue", oldest first, which names
+# nothing; the message follows as usual) or into the turn under way ("remove", which names it). That
+# last kind is logged only as an attachment, so it is passed on as the message it is. Task
+# notifications go through the same queue; they are not anybody's message (commandMode).
+def queued(e):
+    t = e.get("type")
+    if t == "queue-operation":
+        if e.get("operation") not in ("enqueue", "dequeue", "remove"):
+            return None
+        c = e.get("content")
+        return json.dumps({"type": "queue", "op": e.get("operation"), "text": c if isinstance(c, str) else ""},
+                          separators=(",", ":"))
+    a = e.get("attachment") if t == "attachment" else None
+    if (isinstance(a, dict) and a.get("type") == "queued_command" and a.get("commandMode") == "prompt"
+            and isinstance(a.get("prompt"), str) and not e.get("isSidechain")):
+        return json.dumps({"type": "user", "uuid": e.get("uuid"), "message": {"role": "user", "content": a["prompt"]}},
+                          separators=(",", ":"))
+    return None
 
 # What the footer under the conversation says about this agent: the model that answered last,
 # the permission mode in force, and how much of the context window is spent. All three are in the
@@ -164,7 +195,7 @@ with open(path, "rb") as f:
         if (b'"type":"user"' not in raw and b'"type":"assistant"' not in raw
                 and b'"turn_duration"' not in raw and b'"permission-mode"' not in raw and b'"pr-link"' not in raw
                 and b'compact_boundary' not in raw and b'model to' not in raw and b'model as' not in raw
-                and b'effort level' not in raw):
+                and b'effort level' not in raw and b'"queue-operation"' not in raw and b'"queued_command"' not in raw):
             continue
         try:
             e = json.loads(raw)
@@ -172,7 +203,7 @@ with open(path, "rb") as f:
             continue
         if note(e, raw):
             continue
-        line = slim(e)
+        line = queued(e) or slim(e)
         if line is None:
             continue
         if keep is None:
@@ -385,7 +416,7 @@ sys.exit(0 if os.path.isfile(path) else 5)
  *  when that cannot be told. */
 async function sessionLog(address, on, kind, cwd) {
   try {
-    const r = await hc(["get", address, "--json"]);
+    const r = await hcWithin(["get", address, "--json"]);
     const pid = JSON.parse(r.stdout || "{}").foreground?.pid;
     if (!pid) return null;
     const found = kind === "codex"
@@ -651,13 +682,17 @@ export class Log {
   ingest(line) {
     // Most of a log by weight is attachments and request blobs, some of them megabytes on one line.
     // This keeps them out of JSON.parse; a line that passes is still checked properly below.
-    if (!/"type":"(user|assistant)"|"turn_duration"/.test(line)) return;
+    if (!/"type":"(user|assistant|queue)"|"turn_duration"/.test(line)) return;
     let e;
     try { e = JSON.parse(line); } catch { return; }
     // Sub-agents keep their own conversation; this view is the one the person is in.
     if (e.isSidechain || e.isMeta || e.isCompactSummary || e.isVisibleInTranscriptOnly) return;
+    if (e.type === "queue") { this.queue(e); return; }
     if (e.type === "system") {       // the turn ended: nothing more is coming until someone asks
       this.ended = true;
+      // Nothing waits past the end of a turn: what was queued goes in next. And what this read
+      // never saw taken out (its "enqueue" before the window, say) doesn't stay forever.
+      this.queued = [];
       this.closeGroup();
       this.changed = true;
       return;
@@ -697,6 +732,20 @@ export class Log {
         this.changed = true;
       }
     }
+  }
+
+  // The queue, as READER passes it on: what is waiting is in the order it was typed.
+  queue(e) {
+    const q = this.queued ??= [];
+    if (e.op === "enqueue") q.push(e.text ?? "");
+    else if (e.op === "dequeue") q.shift();
+    else { const i = q.indexOf(e.text ?? ""); if (i >= 0) q.splice(i, 1); }
+    this.changed = true;
+  }
+
+  /** The messages typed while the agent works, still waiting for it: their words, oldest first. */
+  pending() {
+    return (this.queued ?? []).map((s) => userText(s)).filter(Boolean);
   }
 
   // A command the person ran themselves ("! git pull") is logged as two messages of theirs: the
